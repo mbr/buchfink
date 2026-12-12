@@ -89,7 +89,7 @@ fn journal_round_trip() {
     let [bank, food, fees] = first.postings.as_slice() else {
         panic!("expected split")
     };
-    assert!(bank.status == Status::Pending && bank.account == "assets:Example Bank");
+    assert!(bank.status == Status::Pending && bank.account.as_str() == "assets:Example Bank");
     assert!(bank.comments.inline.as_deref() == Some("cleared"));
     assert!(food.status == Status::Unmarked && fees.amount.is_none());
     assert!(fees.comments.inline.as_deref() == Some("remainder"));
@@ -111,8 +111,8 @@ fn standalone_output() {
         date(2025, 1, 2),
         "| adjustment",
         vec![
-            Posting::new("assets:broker"),
-            Posting::with_amount("equity", amount),
+            Posting::new("assets:broker").expect("account"),
+            Posting::with_amount("equity", amount).expect("account"),
         ],
     );
     assert!(tx.payee().is_empty() && tx.note() == "adjustment");
@@ -301,8 +301,8 @@ fn writer_rejects_reinterpretation_and_injection() {
         date(2025, 1, 2),
         "example",
         vec![
-            Posting::with_amount("a", Decimal::ONE.into()),
-            Posting::new("b"),
+            Posting::with_amount("a", Decimal::ONE.into()).expect("account"),
+            Posting::new("b").expect("account"),
         ],
     );
     let mut writer = Writer::new(Vec::new());
@@ -321,13 +321,10 @@ fn writer_rejects_reinterpretation_and_injection() {
             Err(Error::Invalid { line: 2, .. })
         ));
     }
-    for account in ["b  9", "! b", "b\n  x", "[b]", "b;note"] {
-        let mut tx = valid.clone();
-        tx.postings[1].account = account.into();
-        assert!(matches!(
-            writer.write_record(&Record::Transaction(tx)),
-            Err(Error::Invalid { line: 4, .. })
-        ));
+    for account in [
+        "b  9", "! b", "b\n  x", "[b]", "b;note", "a::b", "b\t1", "b\0",
+    ] {
+        assert!(Posting::new(account).is_err());
     }
     let mut tx = valid;
     tx.comments.inline = Some("x".repeat(65536));

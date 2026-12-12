@@ -176,24 +176,6 @@ pub(super) fn header(text: &str, line: usize) -> Result<Transaction, Error> {
     Ok(tx)
 }
 
-/// Rejects special posting syntax and unrepresentable account components.
-fn check_account(account: &str, line: usize) -> Result<(), Error> {
-    check_line(account, line)?;
-    if account.starts_with(['!', '*', '#', '('])
-        || account.contains([';', '[', ']', '=', '@', '{', '}', '\t'])
-        || account.contains("  ")
-        || account
-            .split(':')
-            .any(|part| part.is_empty() || part.trim() != part)
-    {
-        return Err(Error::Invalid {
-            line,
-            reason: "invalid or unsupported account name",
-        });
-    }
-    Ok(())
-}
-
 /// Prevents a comment from silently changing the posting's effective date.
 fn check_posting_comment(text: &str, line: usize) -> Result<(), Error> {
     let tagged = text
@@ -244,12 +226,14 @@ pub(super) fn append(tx: &mut Transaction, text: &str, line: usize) -> Result<()
     }
     let (status, text) = status(text, line)?;
     let (account, tail) = account_field(text);
-    check_account(account, line)?;
+    let mut posting = Posting::new(account).map_err(|_| Error::Invalid {
+        line,
+        reason: "invalid or unsupported account name",
+    })?;
     let (amount, inline) = split_comment(tail);
     if let Some(comment) = &inline {
         check_posting_comment(comment, line)?;
     }
-    let mut posting = Posting::new(account);
     posting.status = status;
     posting.comments.inline = inline;
     if !amount.is_empty() {
@@ -391,13 +375,12 @@ pub(super) fn encode(record: &Record, mut line: usize) -> Result<String, Error> 
     }
     end_line(&mut text, &tx.comments, false, &mut line)?;
     for posting in &tx.postings {
-        check_account(&posting.account, line)?;
         text.push_str("    ");
         if let Some(mark) = mark(posting.status) {
             text.push(mark);
             text.push(' ');
         }
-        text.push_str(&posting.account);
+        text.push_str(posting.account.as_str());
         if let Some(amount) = &posting.amount {
             text.push_str("  ");
             text.push_str(amount.as_str());

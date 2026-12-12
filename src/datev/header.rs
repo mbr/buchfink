@@ -5,12 +5,13 @@ use jiff::civil::{Date, DateTime};
 use super::{
     Error, LABEL_COLUMNS, booking,
     field::{
-        Account, Calendar, Created, Flag,
-        Rule::{Description, Digits, Text, Upper, Word},
+        Account, Calendar, Created, Flag, Quoted,
+        Rule::{Description, Digits, Text, Word},
         codes,
     },
     wire::Row,
 };
+use crate::code::Currency;
 
 /// One-based field descriptions in wire order, including empty positions.
 pub const COLUMNS: [&str; 31] = [
@@ -101,7 +102,7 @@ pub struct Batch {
     /// Explicit header lock. Individual rows can lock the entire batch too.
     pub locked: bool,
     /// Base currency code, not inferred from the chart of accounts.
-    pub currency: String,
+    pub currency: Currency,
 }
 
 /// Supported category, name and version combinations.
@@ -217,7 +218,7 @@ impl Header {
                 booking_type: row.get(19, TypeCode)?,
                 purpose: row.get(20, PurposeCode)?,
                 locked: row.get(21, Flag)?,
-                currency: row.get(22, Upper(3))?,
+                currency: row.get(22, Quoted(Currency::new))?,
             }),
             "20" => {
                 for i in 15..=22 {
@@ -293,9 +294,6 @@ impl Header {
             {
                 return Err(invalid(18, "invalid operator initials"));
             }
-            if batch.currency.is_empty() {
-                return Err(invalid(22, "missing currency"));
-            }
         }
         if !matches!(self.chart.len(), 0 | 2 | 4) || !self.chart.bytes().all(|b| b.is_ascii_digit())
         {
@@ -330,7 +328,7 @@ impl Header {
             row.put(19, TypeCode, &batch.booking_type)?;
             row.put(20, PurposeCode, &batch.purpose)?;
             row.put(21, Flag, &batch.locked)?;
-            row.put(22, Upper(3), &batch.currency)?;
+            row.put(22, Quoted(Currency::new), &batch.currency)?;
         } else {
             for i in [17, 18, 22] {
                 row.put(i, Text(0), &String::new())?;

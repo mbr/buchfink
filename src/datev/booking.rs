@@ -9,16 +9,14 @@ use rust_decimal::Decimal;
 use super::{
     Error,
     field::{
-        Account, Amount, Calendar, Codec, Flag, Optional,
-        Rule::{
-            CostCentre, Digits, Document, Key, Nonzero, NumberCode, Text, TextCode, Upper, VatId,
-            Word, Year,
-        },
-        Units, codes, digits,
+        Account, Amount, Calendar, Codec, Flag, Optional, Quoted,
+        Rule::{CostCentre, Digits, Document, Key, Nonzero, Text, Upper, VatId, Word},
+        Units, Year, codes, digits,
     },
     header::{Batch, Header},
     wire::Row,
 };
+use crate::code::{Country, Currency};
 
 codes! {
     /// Direction relative to the account, not the counter-account.
@@ -27,6 +25,88 @@ codes! {
         Debit = "S",
         /// Haben.
         Credit = "H",
+    }
+}
+
+codes! {
+    /// Dunning charge on an open item.
+    pub enum DunningCharge, DunningCode, false {
+        /// Interest on overdue payment.
+        Interest = "31",
+        /// Reminder fee.
+        Fee = "40",
+    }
+}
+
+codes! {
+    /// VAT treatment overriding the client's default for this booking.
+    pub enum Taxation, TaxationCode, true {
+        /// VAT on payments received.
+        CashBasis = "I",
+        /// No VAT calculation.
+        NoVatCalculation = "K",
+        /// Flat-rate taxation, for example in agriculture or forestry.
+        FlatRate = "P",
+        /// VAT on agreed amounts, regardless of payment.
+        AccrualBasis = "S",
+    }
+}
+
+codes! {
+    /// Payment method for municipal open items. Output omits leading zeros.
+    pub enum PaymentMethod, PaymentCode, false {
+        /// Collection by direct debit.
+        DirectDebit = "1" | "01",
+        /// Payment reminder.
+        Reminder = "2" | "02",
+        /// Payment.
+        Payment = "3" | "03",
+    }
+}
+
+codes! {
+    /// Purchase category for a cash discount.
+    pub enum DiscountType, DiscountCode, false {
+        /// Purchase of goods.
+        Goods = "1",
+        /// Purchase of raw materials, auxiliary materials or operating supplies.
+        MaterialsAndSupplies = "2",
+    }
+}
+
+codes! {
+    /// Booking type for advances and final invoices.
+    pub enum AdvanceType, AdvanceCode, true {
+        /// Advance payment request or progress invoice.
+        AdvanceRequest = "AA",
+        /// Receipt of an advance payment.
+        AdvanceReceipt = "AG",
+        /// Advance received and recorded as a liability.
+        AdvanceLiability = "AV",
+        /// Final invoice.
+        FinalInvoice = "SR",
+        /// Reclassification for the final invoice.
+        FinalInvoiceTransfer = "SU",
+        /// Payment received against the final invoice.
+        FinalInvoiceReceipt = "SG",
+        /// Other booking.
+        Other = "SO",
+    }
+}
+
+codes! {
+    /// Position in the comparison of net business assets (BVV).
+    pub enum NetAssetsPosition, NetAssetsCode, false {
+        /// Capital adjustment.
+        CapitalAdjustment = "1",
+        /// Withdrawal or distribution in the current fiscal year.
+        Withdrawal = "2",
+        /// Contribution or capital injection in the current fiscal year.
+        Contribution = "3",
+        /// Transfer of a reserve under section 6b of the Income Tax Act.
+        ReserveTransfer = "4",
+        /// Reclassification without an assigned position.
+        Reclassification = "5",
     }
 }
 
@@ -258,10 +338,10 @@ booking! {
         10 document_date: DocumentDate, "Belegdatum", DayMonth;
     }
     optional {
-        3 currency: String, "WKZ Umsatz", Upper(3);
+        3 currency: Option<Currency>, "WKZ Umsatz", Optional(Quoted(Currency::new));
         4 exchange_rate: Option<Decimal>, "Kurs", Optional(Amount::Rate);
         5 base_amount: Option<Decimal>, "Basis-Umsatz", Optional(Amount::Turnover);
-        6 base_currency: String, "WKZ Basis-Umsatz", Upper(3);
+        6 base_currency: Option<Currency>, "WKZ Basis-Umsatz", Optional(Quoted(Currency::new));
         9 tax_key: String, "BU-Schlüssel", Key(4);
         11 document_1: String, "Belegfeld 1", Document;
         12 document_2: String, "Belegfeld 2", Document;
@@ -270,7 +350,7 @@ booking! {
         15 item_blocked: Option<bool>, "Postensperre", Optional(Flag);
         16 address_number: String, "Diverse Adressnummer", Word(9);
         17 partner_bank: String, "Geschäftspartnerbank", Digits(1, 3);
-        18 dunning_code: String, "Sachverhalt", NumberCode(&["31", "40"]);
+        18 dunning_code: Option<DunningCharge>, "Sachverhalt", Optional(DunningCode);
         19 interest_blocked: Option<bool>, "Zinssperre", Optional(Flag);
         20 document_link: String, "Beleglink", Text(210);
         37 cost_centre_1: String, "KOST1 - Kostenstelle", CostCentre;
@@ -278,7 +358,7 @@ booking! {
         39 cost_quantity: Option<Decimal>, "Kost-Menge", Optional(Amount::Quantity);
         40 destination_vat_id: String, "EU-Land u. UStID (Bestimmung)", VatId;
         41 destination_tax_rate: Option<Decimal>, "EU-Steuersatz (Bestimmung)", Optional(Amount::EuTax);
-        42 taxation: String, "Abw. Versteuerungsart", TextCode(&["I", "K", "P", "S"]);
+        42 taxation: Option<Taxation>, "Abw. Versteuerungsart", Optional(TaxationCode);
         43 supply_case: String, "Sachverhalt L+L", Nonzero(3);
         44 supply_function: String, "Funktionsergänzung L+L", Nonzero(3);
         45 bu49_type: String, "BU 49 Hauptfunktionstyp", Digits(1, 1);
@@ -286,15 +366,15 @@ booking! {
         47 bu49_function: String, "BU 49 Funktionsergänzung", Digits(1, 3);
         88 units: Option<u32>, "Stück", Optional(Units);
         89 weight: Option<Decimal>, "Gewicht", Optional(Amount::Weight);
-        90 payment_method: String, "Zahlweise", NumberCode(&["1", "2", "3", "01", "02", "03"]);
+        90 payment_method: Option<PaymentMethod>, "Zahlweise", Optional(PaymentCode);
         91 receivable_type: String, "Forderungsart", Word(10);
-        92 assessment_year: String, "Veranlagungsjahr", Year;
+        92 assessment_year: Option<u16>, "Veranlagungsjahr", Optional(Year);
         93 assigned_due_date: Option<Date>, "Zugeordnete Fälligkeit", Optional(Calendar::Booking);
-        94 discount_type: String, "Skontotyp", NumberCode(&["1", "2"]);
+        94 discount_type: Option<DiscountType>, "Skontotyp", Optional(DiscountCode);
         95 order_number: String, "Auftragsnummer", Text(30);
-        96 advance_type: String, "Buchungstyp", TextCode(&["AA", "AG", "AV", "SR", "SU", "SG", "SO"]);
+        96 advance_type: Option<AdvanceType>, "Buchungstyp", Optional(AdvanceCode);
         97 advance_tax_key: String, "USt-Schlüssel (Anzahlungen)", Digits(1, 4);
-        98 advance_country: String, "EU-Land (Anzahlungen)", Upper(2);
+        98 advance_country: Option<Country>, "EU-Land (Anzahlungen)", Optional(Quoted(Country::new));
         99 advance_supply_case: String, "Sachverhalt L+L (Anzahlungen)", Nonzero(3);
         100 advance_tax_rate: Option<Decimal>, "EU-Steuersatz (Anzahlungen)", Optional(Amount::Tax);
         101 advance_revenue_account: Option<u32>, "Erlöskonto (Anzahlungen)", Optional(Account::Advance(header.account_length));
@@ -316,9 +396,9 @@ booking! {
         117 due_date: Option<Date>, "Fälligkeit", Optional(Calendar::Booking);
         118 reversal: Option<Reversal>, "Generalumkehr (GU)", Optional(ReversalCode);
         119 tax_rate: Option<Decimal>, "Steuersatz", Optional(Amount::Tax);
-        120 country: String, "Land", Upper(2);
+        120 country: Option<Country>, "Land", Optional(Quoted(Country::new));
         121 settlement_reference: String, "Abrechnungsreferenz", Text(50);
-        122 net_assets_position: String, "BVV-Position", NumberCode(&["1", "2", "3", "4", "5"]);
+        122 net_assets_position: Option<NetAssetsPosition>, "BVV-Position", Optional(NetAssetsCode);
         123 origin_vat_id: String, "EU-Land u. UStID (Ursprung)", VatId;
         124 origin_tax_rate: Option<Decimal>, "EU-Steuersatz (Ursprung)", Optional(Amount::EuTax);
         125 discount_account: Option<u32>, "Abw. Skontokonto", Optional(header.account());
@@ -336,22 +416,23 @@ impl Booking {
         if !(batch.start..=batch.end).contains(&date) {
             return Err(invalid(10, "document date outside batch period"));
         }
-        if !self.currency.is_empty()
-            && self.currency != batch.currency
-            && self.exchange_rate.is_none()
+        if self.currency.is_some_and(|code| code != batch.currency) && self.exchange_rate.is_none()
         {
             return Err(invalid(4, "foreign currency requires exchange rate"));
         }
         if self.exchange_rate.is_some() && self.base_amount.is_none() {
             return Err(invalid(5, "exchange rate requires base amount"));
         }
-        if self.base_amount.is_some() == self.base_currency.is_empty() {
+        if self.base_amount.is_some() != self.base_currency.is_some() {
             return Err(invalid(
                 if self.base_amount.is_none() { 5 } else { 6 },
                 "incomplete base amount and currency",
             ));
         }
-        if !self.base_currency.is_empty() && self.base_currency != batch.currency {
+        if self
+            .base_currency
+            .is_some_and(|code| code != batch.currency)
+        {
             return Err(invalid(6, "base currency differs from batch currency"));
         }
         Ok(())

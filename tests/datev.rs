@@ -2,10 +2,16 @@
 
 use std::io::{self, Read, Write};
 
-use buchfink::datev::{
-    AccountLabel, Error, Language, Reader, Record, Writer,
-    booking::{Booking, COLUMNS, DocumentDate, Information, Reversal, Side},
-    header::{Batch, BookingType, Format, Header, Producer, ReportingPurpose},
+use buchfink::{
+    code::{Country, Currency},
+    datev::{
+        AccountLabel, Error, Language, Reader, Record, Writer,
+        booking::{
+            AdvanceType, Booking, COLUMNS, DiscountType, DocumentDate, DunningCharge, Information,
+            NetAssetsPosition, PaymentMethod, Reversal, Side, Taxation,
+        },
+        header::{Batch, BookingType, Format, Header, Producer, ReportingPurpose},
+    },
 };
 use jiff::civil::date;
 use rust_decimal::Decimal;
@@ -47,7 +53,7 @@ fn header(locked: bool) -> Header {
         booking_type: BookingType::YearEnd,
         purpose: ReportingPurpose::Independent,
         locked,
-        currency: "EUR".into(),
+        currency: Currency::EUR,
     };
     let mut header = Header::new(
         Format::Bookings(batch),
@@ -72,7 +78,7 @@ fn booking() -> Booking {
         Side::Debit,
         12,
         10001,
-        "2902".parse().expect("TTMM"),
+        DocumentDate::new(29, 2).expect("leap day"),
     )
 }
 
@@ -280,8 +286,12 @@ fn dense_booking_preserves_all_125_fields_in_wire_order() {
     let [Record::Booking(row)] = records.as_slice() else {
         panic!("one booking")
     };
+    assert_eq!(row.currency, Some(Currency::USD));
+    assert_eq!(row.base_currency, Some(Currency::EUR));
+    assert_eq!(row.country, Some(Country::new("DE").expect("country")));
     assert!(row.exchange_rate == Some(Decimal::new(950001, 6)));
     assert!(row.cost_quantity == Some(Decimal::new(1234567890120001, 4)));
+    assert!(row.assessment_year == Some(2024));
     assert!(row.reversal == Some(Reversal::General));
     assert!(row.document_link == "BEDI \"test\"");
     assert!(
@@ -302,6 +312,87 @@ fn dense_booking_preserves_all_125_fields_in_wire_order() {
     fields[6] = "12";
     fields[124] = "42";
     assert!(output.ends_with(format!("\r\n{}\r\n", fields.join(";")).as_bytes()));
+}
+
+/// Reads one optional field and checks its canonical spelling and quoting.
+fn booking_with_field(column: usize, input: &str, canonical: &str) -> Booking {
+    let mut fields = sparse();
+    fields[column - 1] = input;
+    let bytes = file(BATCH, &COLUMNS, &fields);
+    let mut reader = Reader::new(bytes.as_slice()).expect("metadata");
+    let record = reader.records().next().expect("row").expect("valid field");
+    let output = write(reader.header(), std::slice::from_ref(&record));
+    let data = output.split(|&b| b == b'\n').nth(2).expect("data row");
+    assert!(data.split(|&b| b == b';').nth(column - 1) == Some(canonical.as_bytes()));
+    let Record::Booking(row) = record else {
+        panic!("expected booking")
+    };
+    *row
+}
+
+/// Each code has a distinct meaning, except for zero-padded payment aliases.
+#[test]
+fn booking_codes_have_canonical_wire_spellings() {
+    let empty = booking_with_field(42, "", "\"\"");
+    assert!(empty.dunning_code.is_none() && empty.taxation.is_none());
+    assert!(empty.payment_method.is_none() && empty.assessment_year.is_none());
+    assert!(empty.discount_type.is_none() && empty.advance_type.is_none());
+    assert!(empty.net_assets_position.is_none());
+
+    for (code, charge) in [("31", DunningCharge::Interest), ("40", DunningCharge::Fee)] {
+        assert!(booking_with_field(18, code, code).dunning_code == Some(charge));
+    }
+    for (code, taxation) in [
+        ("\"I\"", Taxation::CashBasis),
+        ("\"K\"", Taxation::NoVatCalculation),
+        ("\"P\"", Taxation::FlatRate),
+        ("\"S\"", Taxation::AccrualBasis),
+    ] {
+        assert!(booking_with_field(42, code, code).taxation == Some(taxation));
+    }
+    for (code, alias, method) in [
+        ("1", "01", PaymentMethod::DirectDebit),
+        ("2", "02", PaymentMethod::Reminder),
+        ("3", "03", PaymentMethod::Payment),
+    ] {
+        for input in [code, alias] {
+            assert!(booking_with_field(90, input, code).payment_method == Some(method));
+        }
+    }
+    for (code, discount) in [
+        ("1", DiscountType::Goods),
+        ("2", DiscountType::MaterialsAndSupplies),
+    ] {
+        assert!(booking_with_field(94, code, code).discount_type == Some(discount));
+    }
+    for (code, advance) in [
+        ("\"AA\"", AdvanceType::AdvanceRequest),
+        ("\"AG\"", AdvanceType::AdvanceReceipt),
+        ("\"AV\"", AdvanceType::AdvanceLiability),
+        ("\"SR\"", AdvanceType::FinalInvoice),
+        ("\"SU\"", AdvanceType::FinalInvoiceTransfer),
+        ("\"SG\"", AdvanceType::FinalInvoiceReceipt),
+        ("\"SO\"", AdvanceType::Other),
+    ] {
+        assert!(booking_with_field(96, code, code).advance_type == Some(advance));
+    }
+    for (code, position) in [
+        ("1", NetAssetsPosition::CapitalAdjustment),
+        ("2", NetAssetsPosition::Withdrawal),
+        ("3", NetAssetsPosition::Contribution),
+        ("4", NetAssetsPosition::ReserveTransfer),
+        ("5", NetAssetsPosition::Reclassification),
+    ] {
+        assert!(booking_with_field(122, code, code).net_assets_position == Some(position));
+    }
+}
+
+/// Assessment years need not fall within the booking period.
+#[test]
+fn assessment_year_accepts_both_limits() {
+    for (code, year) in [("2000", 2000), ("2099", 2099)] {
+        assert!(booking_with_field(92, code, code).assessment_year == Some(year));
+    }
 }
 
 /// The sample's short keys and integral forms have exact, canonical output.
@@ -513,10 +604,18 @@ fn malformed_bookings_stop_the_stream_at_the_bad_field() {
         (88, "123456789"),
         (89, "1,000"),
         (90, "4"),
+        (90, "00"),
+        (90, "001"),
+        (90, "\"01\""),
         (91, "\"a-b\""),
         (92, "1999"),
+        (92, "2100"),
+        (92, "+2024"),
+        (92, "02024"),
+        (92, "20X4"),
         (93, "29022023"),
         (94, "3"),
+        (94, "01"),
         (96, "\"XX\""),
         (97, "00000"),
         (98, "\"USA\""),
@@ -623,6 +722,11 @@ fn invalid_records_leave_output_and_lock_unchanged() {
         let mut row = booking();
         row.amount = value;
         invalid(writer.write_record(&row.into()), 3, 1);
+    }
+    for year in [1999, 2100] {
+        let mut row = booking();
+        row.assessment_year = Some(year);
+        invalid(writer.write_record(&row.into()), 3, 92);
     }
     let mut row = booking();
     row.tax_rate = Some(Decimal::new(123, 3));

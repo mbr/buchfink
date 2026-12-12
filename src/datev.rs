@@ -7,8 +7,9 @@
 //! to the new export. Use an `EXTF_*.CSV` filename when saving the result.
 //!
 //! ```
+//! use buchfink::code::Currency;
 //! use buchfink::datev::{Reader, Record, Writer};
-//! use buchfink::datev::booking::{Booking, Side};
+//! use buchfink::datev::booking::{Booking, DocumentDate, Side};
 //! use buchfink::datev::header::{Batch, BookingType, Format, Header, ReportingPurpose};
 //! use jiff::civil::date;
 //! use rust_decimal::Decimal;
@@ -16,15 +17,29 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let start = date(2024, 1, 1);
 //! let batch = Batch {
-//!     start, end: date(2024, 1, 31), description: "January".into(),
-//!     initials: "AB".into(), booking_type: BookingType::Financial,
-//!     purpose: ReportingPurpose::Independent, locked: true, currency: "EUR".into(),
+//!     start,
+//!     end: date(2024, 1, 31),
+//!     description: "January".into(),
+//!     initials: "AB".into(),
+//!     booking_type: BookingType::Financial,
+//!     purpose: ReportingPurpose::Independent,
+//!     locked: true,
+//!     currency: Currency::EUR,
 //! };
-//! let mut header = Header::new(Format::Bookings(batch), date(2024, 2, 1).at(9, 0, 0, 0),
-//!     "1001", "1", start, 4);
+//! let mut header = Header::new(
+//!     Format::Bookings(batch),
+//!     date(2024, 2, 1).at(9, 0, 0, 0),
+//!     "1001", "1", start, 4,
+//! );
 //! header.chart = "04".into();
-//! let booking = Booking::new(Decimal::new(1234, 2), Side::Debit,
-//!     1800, 10001, "3101".parse()?);
+//!
+//! let booking = Booking::new(
+//!     Decimal::new(1234, 2),
+//!     Side::Debit,
+//!     1800,
+//!     10001,
+//!     DocumentDate::new(31, 1)?,
+//! );
 //! let mut writer = Writer::new(Vec::new(), &header)?;
 //! writer.write_record(&Record::from(booking))?;
 //! let bytes = writer.finish()?;

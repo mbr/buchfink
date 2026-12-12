@@ -2,9 +2,13 @@
 
 use std::io::{self, Read, Write};
 
-use buchfink::camt::{
-    Account, AccountId, Amount, BalanceCode, BankCode, CreditDebit, DateChoice, Entry, Error,
-    Header, PartyChoice, ProprietaryCode, Reader, Record, Report, Status, Writer,
+use buchfink::{
+    camt::{
+        Account, AccountId, Amount, BalanceCode, BankCode, CopyIndicator, CreditDebit, DateChoice,
+        Entry, Error, Header, Pagination, PartyChoice, ProprietaryCode, Reader, Record, Report,
+        Status, Writer,
+    },
+    code::{Country, Currency},
 };
 use jiff::civil::date;
 use rust_decimal::Decimal;
@@ -62,7 +66,14 @@ fn reports_batches_and_supplementary_data_round_trip() -> Result<(), Error> {
         panic!("unexpected record order");
     };
     assert!(report.id == "01" && empty.id == "02" && info == "First report");
-    assert!(report.electronic_sequence.as_deref() == Some("0001"));
+    assert_eq!(
+        header.pagination,
+        Some(Pagination {
+            number: 1,
+            last: true
+        })
+    );
+    assert_eq!(report.electronic_sequence, Some(1));
     assert!(
         report
             .period
@@ -70,7 +81,7 @@ fn reports_batches_and_supplementary_data_round_trip() -> Result<(), Error> {
             .is_some_and(|p| p.from.offset.is_none())
     );
     assert!(matches!(report.account.id, AccountId::Iban(_)));
-    assert!(report.account.currency.as_deref() == Some("EUR"));
+    assert_eq!(report.account.currency, Some(Currency::EUR));
     assert!(report.balances[0].date == DateChoice::Date(date(2025, 3, 1)));
     assert!(report.balances[0].kind.code == BalanceCode::Code("ITBD".into()));
     let servicer = report.account.servicer.as_ref().expect("servicer");
@@ -87,16 +98,15 @@ fn reports_batches_and_supplementary_data_round_trip() -> Result<(), Error> {
     assert!(
         entry
             .bank_code
-            .domain
-            .as_ref()
+            .domain()
             .is_some_and(|d| d.family.sub_family == "ESCT")
     );
-    assert!(entry.bank_code.proprietary.is_some());
+    assert!(entry.bank_code.proprietary().is_some());
     assert!(pending.booking_date.is_none() && pending.status == Status::Pending);
     assert!(pending.amount.value == Decimal::new(1, 5));
     let details = &entry.details[0];
     let batch = details.batch.as_ref().expect("batch");
-    assert!(batch.count.as_deref() == Some("02"));
+    assert_eq!(batch.count, Some(2));
     assert!(batch.total.as_ref() == Some(&entry.amount));
     assert!(details.transactions.len() == 2);
     let tx = &details.transactions[0];
@@ -106,7 +116,7 @@ fn reports_batches_and_supplementary_data_round_trip() -> Result<(), Error> {
         .and_then(|d| d.instructed.as_ref())
         .expect("instructed amount");
     assert!(
-        instructed.amount.currency == "USD"
+        instructed.amount.currency == Currency::USD
             && instructed.amount.value == Decimal::new(1_100_001, 5)
     );
     let refs = tx.references.as_ref().expect("references");
@@ -151,18 +161,15 @@ fn constructs_minimal_message_in_schema_order() -> Result<(), Error> {
     let report = Report::new("R".into(), account);
     let entry = Entry::new(
         Amount {
-            currency: "EUR".into(),
+            currency: Currency::EUR,
             value: Decimal::new(50, 2),
         },
         CreditDebit::Credit,
         Status::Pending,
-        BankCode {
-            domain: None,
-            proprietary: Some(ProprietaryCode {
-                code: "X".into(),
-                issuer: None,
-            }),
-        },
+        BankCode::Proprietary(ProprietaryCode {
+            code: "X".into(),
+            issuer: None,
+        }),
     );
     let records = [
         Record::Report(Box::new(report)),
@@ -180,6 +187,47 @@ fn constructs_minimal_message_in_schema_order() -> Result<(), Error> {
         "</Ntry></Rpt></BkToCstmrAcctRpt></Document>"
     );
     assert!(bytes == expected.as_bytes());
+    Ok(())
+}
+
+/// Numeric fields are canonicalized, unlike IDs, and both directions enforce
+/// the field-specific widths. Page metadata is independent of report status.
+#[test]
+fn typed_report_metadata() -> Result<(), Error> {
+    let (mut header, mut records) = read(DOCUMENT.as_bytes())?;
+    for (indicator, code) in [
+        (CopyIndicator::Copy, "COPY"),
+        (CopyIndicator::Duplicate, "DUPL"),
+        (CopyIndicator::CopyDuplicate, "CODU"),
+    ] {
+        let Record::Report(report) = &mut records[0] else {
+            panic!("expected report")
+        };
+        report.copy_duplicate = Some(indicator);
+        report.legal_sequence = Some(999_999_999_999_999_999);
+        report.pagination = Some(Pagination {
+            number: 99_999,
+            last: false,
+        });
+        report.account.owner.as_mut().expect("owner").country =
+            Some(Country::new("DE").expect("country"));
+        let bytes = write(&header, &records)?;
+        let xml = str::from_utf8(&bytes).expect("UTF-8");
+        assert!(xml.contains(&format!("<CpyDplctInd>{code}</CpyDplctInd>")));
+        assert!(xml.contains("<NbOfTxs>2</NbOfTxs>"));
+        assert!(xml.contains("<Id>01</Id>"));
+        let (actual, rows) = read(bytes.as_slice())?;
+        assert!(actual == header && rows == records);
+        reject(&xml.replace(code, "BAD"));
+        reject(&xml.replace("<CtryOfRes>DE", "<CtryOfRes>DEU"));
+    }
+    header.pagination = Some(Pagination {
+        number: 100_000,
+        last: false,
+    });
+    assert!(Writer::new(Vec::new(), &header).is_err());
+    reject(&DOCUMENT.replace("<PgNb>1", "<PgNb>+1"));
+    reject(&DOCUMENT.replace("<ElctrncSeqNb>0001", "<ElctrncSeqNb>1000000000000000000"));
     Ok(())
 }
 
@@ -254,6 +302,8 @@ fn rejects_ambiguous_or_malformed_entry_fields() -> Result<(), Error> {
         ("</BookgDt>", "<Dt>2025-03-01</Dt></BookgDt>"),
         ("<Sts><Cd>BOOK</Cd></Sts>", ""),
         ("<NtryRef>001</NtryRef>", "<Surprise/>"),
+        ("<BkTxCd>", "<BkTxCd/><BkTxCd>"),
+        ("</BkTxCd>", "<Prtry><Cd>X</Cd></Prtry></BkTxCd>"),
         ("<NbOfTxs>02", "<NbOfTxs>-2"),
         ("<EndToEndId>", "<EndToEndId>A</EndToEndId><EndToEndId>"),
     ]

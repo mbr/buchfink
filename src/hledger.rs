@@ -31,13 +31,15 @@
 //!
 //! ```
 //! use buchfink::hledger::{
-//!     Posting, Reader, Record, Status, Transaction, Writer,
+//!     Posting, Reader, Record, Status, Transaction, Writer, amount::Amount,
 //! };
 //! use jiff::civil::date;
+//! use rust_decimal::Decimal;
 //!
+//! let amount = Amount::with_commodity(Decimal::new(1230, 2), "EUR")?;
 //! let postings = vec![
-//!     Posting::with_amount("expenses:food", "12.30 EUR".parse()?),
-//!     Posting::new("assets:bank"),
+//!     Posting::with_amount("expenses:food", amount)?,
+//!     Posting::new("assets:bank")?,
 //! ];
 //! let mut payment = Transaction::new(
 //!     date(2025, 3, 7), "Example Shop | lunch", postings,
@@ -56,7 +58,11 @@
 //!
 //! [journal]: https://hledger.org/journal.html#journal
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::{
+    fmt,
+    io::{self, BufRead, BufReader, Read, Write},
+    str::FromStr,
+};
 
 use jiff::civil::Date;
 
@@ -160,13 +166,62 @@ impl Transaction {
     }
 }
 
+/// A colon-separated name of a regular account. An amount, posting mark,
+/// comment or virtual account cannot be embedded in the name.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AccountName(String);
+
+/// The supplied name is malformed or requires unsupported journal syntax.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("invalid or unsupported account name")]
+pub struct InvalidAccount;
+
+impl AccountName {
+    /// Validates each component before storing the account name.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidAccount> {
+        let name = name.into();
+        if name.starts_with(['!', '*', '#', '('])
+            || name.contains([';', '[', ']', '=', '@', '{', '}'])
+            || name
+                .chars()
+                .any(|c| c != ' ' && (c.is_control() || c.is_whitespace()))
+            || name.contains("  ")
+            || name
+                .split(':')
+                .any(|part| part.is_empty() || part.trim() != part)
+        {
+            return Err(InvalidAccount);
+        }
+        Ok(Self(name))
+    }
+
+    /// Returns the complete account path, including any parent names.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for AccountName {
+    type Err = InvalidAccount;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+    }
+}
+
+impl fmt::Display for AccountName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One real account movement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Posting {
     /// Explicit posting mark, independent of the transaction mark.
     pub status: Status,
     /// Full colon-separated account name.
-    pub account: String,
+    pub account: AccountName,
     /// An explicit amount, or `None` when left for hledger to balance.
     pub amount: Option<Amount>,
     /// Posting comments and tags.
@@ -175,21 +230,21 @@ pub struct Posting {
 
 impl Posting {
     /// Constructs an unmarked posting with an omitted amount.
-    pub fn new(account: impl Into<String>) -> Self {
-        Self {
+    pub fn new(account: impl Into<String>) -> Result<Self, InvalidAccount> {
+        Ok(Self {
             status: Status::Unmarked,
-            account: account.into(),
+            account: AccountName::new(account)?,
             amount: None,
             comments: Comments::default(),
-        }
+        })
     }
 
     /// Constructs an unmarked posting with an explicit amount.
-    pub fn with_amount(account: impl Into<String>, amount: Amount) -> Self {
-        Self {
+    pub fn with_amount(account: impl Into<String>, amount: Amount) -> Result<Self, InvalidAccount> {
+        Ok(Self {
             amount: Some(amount),
-            ..Self::new(account)
-        }
+            ..Self::new(account)?
+        })
     }
 }
 

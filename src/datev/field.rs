@@ -47,10 +47,30 @@ impl<C: Codec> Codec for Optional<C> {
     }
 }
 
+/// A quoted code whose type validates the spelling on construction.
+pub(super) struct Quoted<T>(pub fn(&str) -> Result<T>);
+
+impl<T: std::fmt::Display> Codec for Quoted<T> {
+    type Value = T;
+
+    fn quoted(&self) -> bool {
+        true
+    }
+
+    fn parse(&self, s: &str) -> Result<T> {
+        (self.0)(s)
+    }
+
+    fn format(&self, value: &T) -> Result<String> {
+        Ok(value.to_string())
+    }
+}
+
 /// Declares a closed set of wire codes and its field codec together.
+/// The first spelling is canonical; any following aliases are read-only.
 macro_rules! codes {
     ($(#[$doc:meta])* pub enum $name:ident, $codec:ident, $quoted:literal {
-        $($(#[$variant_doc:meta])* $variant:ident = $code:literal),+ $(,)?
+        $($(#[$variant_doc:meta])* $variant:ident = $code:literal $(| $alias:literal)*),+ $(,)?
     }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,7 +88,7 @@ macro_rules! codes {
 
             fn parse(&self, s: &str) -> $crate::datev::field::Result<Self::Value> {
                 match s {
-                    $($code => Ok($name::$variant),)+
+                    $($code $(| $alias)* => Ok($name::$variant),)+
                     _ => Err("invalid code"),
                 }
             }
@@ -115,12 +135,6 @@ pub(super) enum Rule {
     Digits(usize, usize),
     /// Nonzero numeric identifier of bounded length.
     Nonzero(usize),
-    /// A finite set of unquoted numeric codes.
-    NumberCode(&'static [&'static str]),
-    /// A finite set of quoted codes.
-    TextCode(&'static [&'static str]),
-    /// Four-digit year in the DATEV date range.
-    Year,
 }
 
 impl Rule {
@@ -147,8 +161,6 @@ impl Rule {
             Self::Key(max) => digits(s) && s.len() <= max,
             Self::Digits(min, max) => digits(s) && (min..=max).contains(&s.len()),
             Self::Nonzero(max) => digits(s) && s.len() <= max && s.bytes().any(|b| b != b'0'),
-            Self::NumberCode(codes) | Self::TextCode(codes) => codes.contains(&s),
-            Self::Year => digits(s) && s.len() == 4 && s.starts_with("20"),
         }
     }
 }
@@ -157,10 +169,7 @@ impl Codec for Rule {
     type Value = String;
 
     fn quoted(&self) -> bool {
-        !matches!(
-            self,
-            Self::Digits(..) | Self::Nonzero(_) | Self::NumberCode(_) | Self::Year
-        )
+        !matches!(self, Self::Digits(..) | Self::Nonzero(_))
     }
 
     fn parse(&self, s: &str) -> Result<String> {
@@ -347,6 +356,33 @@ impl Codec for Amount {
         if matches!(self, Self::EuTax) && s.len() == 4 {
             s.insert(0, '0');
         }
+        Ok(s)
+    }
+}
+
+/// Four-digit municipal assessment year.
+pub(super) struct Year;
+
+impl Codec for Year {
+    type Value = u16;
+
+    fn quoted(&self) -> bool {
+        false
+    }
+
+    fn parse(&self, s: &str) -> Result<u16> {
+        if s.len() == 4
+            && digits(s)
+            && let Ok(year @ 2000..=2099) = s.parse()
+        {
+            return Ok(year);
+        }
+        Err("expected a year from 2000 to 2099")
+    }
+
+    fn format(&self, value: &u16) -> Result<String> {
+        let s = value.to_string();
+        self.parse(&s)?;
         Ok(s)
     }
 }

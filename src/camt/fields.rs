@@ -10,9 +10,10 @@ use jiff::{civil::Date, fmt::temporal::DateTimeParser};
 use rust_decimal::Decimal;
 
 use super::{
-    AccountId, Agent, Amount, BalanceCode, CreditDebit, DateChoice, OtherId, Party, PartyChoice,
-    Status, Timestamp, element::Element,
+    AccountId, Agent, Amount, BalanceCode, BankCode, CopyIndicator, CreditDebit, DateChoice,
+    Domain, OtherId, Party, PartyChoice, ProprietaryCode, Status, Timestamp, element::Element,
 };
+use crate::code::{Country, Currency};
 
 /// Field errors acquire the record number at the stream boundary.
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
@@ -132,9 +133,6 @@ pub(super) use sequence;
 pub(super) fn check_sequence(field: &Element) -> Result<()> {
     field.check_container()?;
     match field.name() {
-        "BkTxCd" if field.children().next().is_none() => {
-            Err("missing bank transaction classification")
-        }
         "RltdAcct" | "DbtrAcct" | "CdtrAcct"
             if field
                 .children()
@@ -214,12 +212,72 @@ fn text(field: &Element) -> Result<&str> {
         .ok_or("expected nonempty simple text")
 }
 
-/// Checks currency syntax, not the current list of active currencies.
-fn currency(code: &str) -> Result<()> {
-    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
-        return Err("invalid currency code");
+impl Value for Currency {
+    fn decode(field: &Element) -> Result<Self> {
+        Self::new(text(field)?)
+    }
+
+    fn encode(&self, name: &'static str) -> Result<Element> {
+        Element::simple(name, self.to_string())
+    }
+}
+
+impl Value for Country {
+    fn decode(field: &Element) -> Result<Self> {
+        Self::new(text(field)?)
+    }
+
+    fn encode(&self, name: &'static str) -> Result<Element> {
+        Element::simple(name, self.to_string())
+    }
+}
+
+impl Value for CopyIndicator {
+    fn decode(field: &Element) -> Result<Self> {
+        match text(field)? {
+            "COPY" => Ok(Self::Copy),
+            "DUPL" => Ok(Self::Duplicate),
+            "CODU" => Ok(Self::CopyDuplicate),
+            _ => Err("invalid copy or duplicate indicator"),
+        }
+    }
+
+    fn encode(&self, name: &'static str) -> Result<Element> {
+        let code = match self {
+            Self::Copy => "COPY",
+            Self::Duplicate => "DUPL",
+            Self::CopyDuplicate => "CODU",
+        };
+        Element::simple(name, code.into())
+    }
+}
+
+/// Restricts counters to the supported unsigned decimal spelling and width.
+fn check_number(name: &str, value: &str) -> Result<()> {
+    let width = match name {
+        "PgNb" => 5,
+        "NbOfTxs" => 15,
+        "ElctrncSeqNb" | "LglSeqNb" => 18,
+        _ => return Err("unsupported numeric field"),
+    };
+    if value.len() > width || !digits(value) {
+        return Err("invalid count or sequence number");
     }
     Ok(())
+}
+
+impl Value for u64 {
+    fn decode(field: &Element) -> Result<Self> {
+        let value = text(field)?;
+        check_number(field.name(), value)?;
+        value.parse().map_err(|_| "integer out of range")
+    }
+
+    fn encode(&self, name: &'static str) -> Result<Element> {
+        let value = self.to_string();
+        check_number(name, &value)?;
+        Element::simple(name, value)
+    }
 }
 
 /// Recognizes unsigned numeric text without separators or exponents.
@@ -230,7 +288,6 @@ fn digits(value: &str) -> bool {
 /// Validates the lexical restrictions of the supported text fields.
 fn check_text(name: &str, value: &str) -> Result<()> {
     let limit = match name {
-        "Ccy" => return currency(value),
         "IBAN" => {
             let bytes = value.as_bytes();
             if !(5..=34).contains(&bytes.len())
@@ -241,10 +298,6 @@ fn check_text(name: &str, value: &str) -> Result<()> {
                 return Err("invalid IBAN syntax");
             }
             34
-        }
-        "NbOfTxs" if !digits(value) || value.len() > 15 => return Err("invalid batch count"),
-        "ElctrncSeqNb" | "LglSeqNb" if !digits(value) || value.len() > 18 => {
-            return Err("invalid sequence number");
         }
         "AddtlInf" | "AddtlRptInf" | "AddtlNtryInf" | "AddtlTxInf" => 500,
         "PlcAndNm" => 350,
@@ -336,6 +389,35 @@ impl Value for Status {
     }
 }
 
+impl Value for BankCode {
+    fn decode(field: &Element) -> Result<Self> {
+        field.check_container()?;
+        let mut children = field.children().peekable();
+        let domain = Option::<Domain>::read(&mut children, "Domn")?;
+        let proprietary = Option::<ProprietaryCode>::read(&mut children, "Prtry")?;
+        if children.next().is_some() {
+            return Err("unexpected, duplicate or out-of-order bank code");
+        }
+        match (domain, proprietary) {
+            (Some(d), Some(p)) => Ok(Self::Both(d, p)),
+            (Some(d), None) => Ok(Self::Domain(d)),
+            (None, Some(p)) => Ok(Self::Proprietary(p)),
+            (None, None) => Err("missing bank transaction classification"),
+        }
+    }
+
+    fn encode(&self, name: &'static str) -> Result<Element> {
+        let mut field = Element::new(name);
+        if let Some(domain) = self.domain() {
+            domain.append(&mut field, "Domn")?;
+        }
+        if let Some(code) = self.proprietary() {
+            code.append(&mut field, "Prtry")?;
+        }
+        Ok(field)
+    }
+}
+
 impl Value for BalanceCode {
     fn decode(field: &Element) -> Result<Self> {
         let child = choice(field)?;
@@ -401,7 +483,6 @@ impl Value for PartyChoice {
 impl Amount {
     /// Applies the same magnitude and precision limits in both directions.
     fn validate(&self) -> Result<()> {
-        currency(&self.currency)?;
         if self.value.is_sign_negative()
             || self.value.scale() > 5
             || self.value.mantissa() >= 1_000_000_000_000_000_000
@@ -426,7 +507,7 @@ impl Value for Amount {
             return Err("invalid decimal amount");
         }
         let amount = Self {
-            currency: currency.into(),
+            currency: Currency::new(currency)?,
             value: Decimal::from_str_exact(value).map_err(|_| "invalid decimal amount")?,
         };
         amount.validate()?;
@@ -436,7 +517,7 @@ impl Value for Amount {
     fn encode(&self, name: &'static str) -> Result<Element> {
         self.validate()?;
         let mut field = Element::simple(name, self.value.to_string())?;
-        field.set_currency(&self.currency);
+        field.set_currency(self.currency.as_str());
         Ok(field)
     }
 }

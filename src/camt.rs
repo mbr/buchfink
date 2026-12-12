@@ -14,7 +14,8 @@
 //! not check external code lists, account checksums, totals, all text limits
 //! or business rules. Less common fields are retained as [`Element`] trees;
 //! unexpected fields in modeled sequences fail rather than disappearing.
-//! Prefixes, comments, formatting and lexical spelling can change. DTDs,
+//! Numeric counts and sequence numbers lose leading zeros. Identifiers keep
+//! their spelling. Prefixes, comments and formatting can change. DTDs,
 //! processing instructions, schema locations and external entity references
 //! are rejected. Only `SplmtryData/Envlp` accepts foreign namespaces.
 //! Dates are `YYYY-MM-DD`; timestamps include seconds and optionally up to
@@ -69,7 +70,10 @@ use self::{
     element::{Element, Input, Token},
     fields::{Value, sequence},
 };
-use crate::output::Output;
+use crate::{
+    code::{Country, Currency},
+    output::Output,
+};
 
 pub mod element;
 mod fields;
@@ -173,7 +177,7 @@ pub struct Amount {
     /// Exact nonnegative amount.
     pub value: Decimal,
     /// Three uppercase ASCII letters.
-    pub currency: String,
+    pub currency: Currency,
 }
 
 /// Account-relative movement.
@@ -227,6 +231,27 @@ pub enum PartyChoice {
     Agent(Agent),
 }
 
+/// Whether an account report is a copy, a duplicate, or both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopyIndicator {
+    /// Copy of an original report (`COPY`).
+    Copy,
+    /// Duplicate of the original report (`DUPL`).
+    Duplicate,
+    /// Duplicate of a copy (`CODU`).
+    CopyDuplicate,
+}
+
+sequence! {
+    /// Message or report page information (`Pagination1`).
+    struct Pagination {
+        /// Page number, up to five decimal digits.
+        number: u64 => "PgNb",
+        /// Whether this is the last page.
+        last: bool => "LastPgInd",
+    }
+}
+
 sequence! {
     /// Common group header (`GrpHdr`).
     struct Header {
@@ -237,7 +262,7 @@ sequence! {
         /// Intended recipient.
         recipient: Option<Party> => "MsgRcpt",
         /// Message page information.
-        pagination: Option<Element> => "MsgPgntn",
+        pagination: Option<Pagination> => "MsgPgntn",
         /// Query to which this message responds.
         original_query: Option<Element> => "OrgnlBizQry",
         /// Additional message information.
@@ -251,19 +276,19 @@ sequence! {
         /// Report identifier.
         id: String => "Id",
         /// Report page information.
-        pagination: Option<Element> => "RptPgntn",
-        /// Electronic sequence number, including leading zeroes.
-        electronic_sequence: Option<String> => "ElctrncSeqNb",
+        pagination: Option<Pagination> => "RptPgntn",
+        /// Electronic sequence number, up to 18 digits.
+        electronic_sequence: Option<u64> => "ElctrncSeqNb",
         /// Reporting sequence range.
         reporting_sequence: Option<Element> => "RptgSeq",
         /// Legal sequence number.
-        legal_sequence: Option<String> => "LglSeqNb",
+        legal_sequence: Option<u64> => "LglSeqNb",
         /// Report creation time.
         created: Option<Timestamp> => "CreDtTm",
         /// Covered reporting interval.
         period: Option<Period> => "FrToDt",
         /// Copy or duplicate indicator.
-        copy_duplicate: Option<String> => "CpyDplctInd",
+        copy_duplicate: Option<CopyIndicator> => "CpyDplctInd",
         /// Source of reporting.
         source: Option<Element> => "RptgSrc",
         /// Reported account.
@@ -297,7 +322,7 @@ sequence! {
         /// Account classification.
         kind: Option<Element> => "Tp",
         /// Account currency, not necessarily every transaction's currency.
-        currency: Option<String> => "Ccy",
+        currency: Option<Currency> => "Ccy",
         /// Account name.
         name: Option<String> => "Nm",
         /// Proxy identification.
@@ -420,13 +445,32 @@ sequence! {
     }
 }
 
-sequence! {
-    /// Bank transaction code; both representations may be present.
-    struct BankCode {
-        /// ISO domain, family and sub-family.
-        domain: Option<Domain> => "Domn",
-        /// Proprietary code and issuer.
-        proprietary: Option<ProprietaryCode> => "Prtry",
+/// A bank transaction classification always contains at least one code.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BankCode {
+    /// Only the ISO domain, family and sub-family.
+    Domain(Domain),
+    /// Only the bank's own code.
+    Proprietary(ProprietaryCode),
+    /// Both classifications for the same transaction.
+    Both(Domain, ProprietaryCode),
+}
+
+impl BankCode {
+    /// Returns the ISO classification, if supplied.
+    pub fn domain(&self) -> Option<&Domain> {
+        match self {
+            Self::Domain(domain) | Self::Both(domain, _) => Some(domain),
+            Self::Proprietary(_) => None,
+        }
+    }
+
+    /// Returns the bank's own classification, if supplied.
+    pub fn proprietary(&self) -> Option<&ProprietaryCode> {
+        match self {
+            Self::Proprietary(code) | Self::Both(_, code) => Some(code),
+            Self::Domain(_) => None,
+        }
     }
 }
 
@@ -479,8 +523,8 @@ sequence! {
         message_id: Option<String> => "MsgId",
         /// Payment information identifier.
         payment_info_id: Option<String> => "PmtInfId",
-        /// Reported count as numeric text.
-        count: Option<String> => "NbOfTxs",
+        /// Reported transaction count, up to 15 digits.
+        count: Option<u64> => "NbOfTxs",
         /// Aggregate amount.
         total: Option<Amount> => "TtlAmt",
         /// Aggregate direction.
@@ -620,7 +664,7 @@ sequence! {
         /// Organisation or private identification.
         identification: Option<Element> => "Id",
         /// Country of residence.
-        country: Option<String> => "CtryOfRes",
+        country: Option<Country> => "CtryOfRes",
         /// Contact details.
         contact: Option<Element> => "CtctDtls",
     }
