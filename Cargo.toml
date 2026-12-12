@@ -1,23 +1,13 @@
 [package]
 name = "buchfink"
-description = "Convert bank statements into accounting formats."
+description = "A Rust library for reading and writing bank statements and accounting files."
 repository = "https://github.com/mbr/buchfink"
 publish = false
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-clap = { version = "4", features = ["derive"], optional = true }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 thiserror = "2"
 xml = "1.4"
-
-[features]
-default = ["cli"]
-cli = ["dep:clap"]
-
-[[bin]]
-name = "buchfink"
-path = "src/main.rs"
-required-features = ["cli"]

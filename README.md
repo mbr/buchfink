@@ -8,7 +8,7 @@ Buchfink is a Rust library for reading and writing bank statements and accountin
 | `camt`    | [ISO 20022 `camt.052.001.08`](https://www.iso20022.org/standardsrepository/type/camt.052.001.08) account reports, streamed one entry at a time.                                                  |
 | `hledger` | [hledger journals](https://hledger.org/journal.html): ordinary transactions, postings and comments. No directives, virtual postings, costs or assertions.                                        |
 
-See the module docs for examples and validation rules. Cross-format conversion and CLI commands are not implemented yet.
+See the module docs for examples and validation rules.
 
 ## Streaming I/O
 

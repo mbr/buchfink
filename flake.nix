@@ -50,7 +50,7 @@
       {
         packages.default = platform.buildRustPackage (
           rustEnv
-          // rec {
+          // {
             pname = cargoToml.package.name;
             version = cargoToml.package.version;
             description = cargoToml.package.description;
@@ -61,8 +61,6 @@
             cargoLock = {
               lockFile = ./Cargo.lock;
             };
-
-            meta.mainProgram = pname;
           }
         );
 
