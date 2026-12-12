@@ -1,10 +1,19 @@
 [package]
 name = "buchfink"
-description = "A Rust library for reading and writing bank statements and accounting files."
-repository = "https://github.com/mbr/buchfink"
-publish = false
+description = "A Rust library for reading and writing DATEV, ISO 20022 CAMT and hledger files."
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mbr/buchfink"
+documentation = "https://docs.rs/buchfink"
+readme = "README.md"
+categories = ["finance", "parser-implementations"]
+publish = false
+include = [
+    "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE",
+    "/src/**/*.rs",
+    "/tests/*.rs", "/tests/camt.xml",
+]
 
 [dependencies]
 jiff = { version = "0.2", default-features = false, features = ["std"] }
