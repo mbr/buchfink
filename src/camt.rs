@@ -1,61 +1,76 @@
-//! ISO 20022 `camt.052.001.08` bank-to-customer account reports.
+//! Read and write [camt.052.001.08](https://www.iso20022.org/standardsrepository/type/camt.052.001.08) account reports.
 //!
-//! One reader or writer handles one XML `Document`, not a FinTS transport
-//! stream. The group header is followed by one or more reports. Each report
-//! streams as [`Record::Report`], zero or more [`Record::Entry`] records and
-//! [`Record::EndReport`]. Message supplementary data comes last. Read to EOF
-//! to check the closing elements and detect trailing data. Memory use depends
-//! on the header, report metadata and largest individual entry (including
-//! its batches), not on the number of entries or reports.
+//! Pass one XML document to [`Reader::new`]. A file can cover several
+//! accounts. Each [`Record::Report`] identifies the account for the entries
+//! that follow, up to [`Record::EndReport`].
 //!
-//! This is a profile for intraday reports, not an XSD validator. It checks
-//! the envelope, modeled sequences and choices, dates, currency syntax and
-//! nonnegative amounts (18 digits, at most five fractional places). It does
-//! not check external code lists, account checksums, totals, all text limits
-//! or business rules. Less common fields are retained as [`Element`] trees;
-//! unexpected fields in modeled sequences fail rather than disappearing.
-//! Numeric counts and sequence numbers lose leading zeros. Identifiers keep
-//! their spelling. Prefixes, comments and formatting can change. DTDs,
-//! processing instructions, schema locations and external entity references
-//! are rejected. Only `SplmtryData/Envlp` accepts foreign namespaces.
-//! Dates are `YYYY-MM-DD`; timestamps include seconds and optionally up to
-//! nine fractional digits and a `Z` or minute offset. No time zone is inferred.
+//! ## Find booked payments
 //!
-//! See the ISO [message definition], [MDR, section 2] and [schema archive]
-//! (Bank-to-Customer Cash Management V08).
-//!
-//! [message definition]: https://www.iso20022.org/standardsrepository/type/camt.052.001.08
-//! [MDR, section 2]: https://www.iso20022.org/sites/default/files/documents/messages/mdr_part_2/ISO20022_MDRPart2_BankToCustomerCashManagement_2018_2019_v1_0.pdf
-//! [schema archive]: https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive?page=1
+//! Check [`Entry::status`] before treating an entry as booked. One entry can
+//! cover a batch of payments. Count the entry once; use its [details](Entry::details)
+//! to find individual payment references and remittance text.
 //!
 //! ```
-//! use buchfink::camt::{Reader, Record, Status, Writer};
+//! use std::io::Read;
+//! use buchfink::camt::{AccountId, Entry, Error, Reader, Record, Status};
 //!
-//! # fn main() -> Result<(), buchfink::camt::Error> {
-//! let input = br#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.052.001.08">
-//!   <BkToCstmrAcctRpt>
-//!     <GrpHdr><MsgId>M</MsgId><CreDtTm>2025-03-01T10:00:00Z</CreDtTm></GrpHdr>
-//!     <Rpt><Id>R</Id><Acct><Id><Othr><Id>A</Id></Othr></Id></Acct>
-//!       <Ntry><Amt Ccy="EUR">2.10</Amt><CdtDbtInd>CRDT</CdtDbtInd>
-//!         <Sts><Cd>PDNG</Cd></Sts><BkTxCd><Prtry><Cd>X</Cd></Prtry></BkTxCd>
-//!       </Ntry>
-//!     </Rpt>
-//!   </BkToCstmrAcctRpt>
-//! </Document>"#;
-//! let mut reader = Reader::new(&input[..])?;
-//! let mut writer = Writer::new(Vec::new(), reader.header())?;
-//! for record in reader.records() {
-//!     let mut record = record?;
-//!     if let Record::Entry(entry) = &mut record {
-//!         assert!(entry.status == Status::Pending);
-//!         entry.additional_info = Some("A & B".into());
+//! fn booked_entries(source: impl Read, account: &AccountId) -> Result<Vec<Entry>, Error> {
+//!     let mut reader = Reader::new(source)?;
+//!     let mut selected = false;
+//!     let mut entries = Vec::new();
+//!     for record in reader.records() {
+//!         match record? {
+//!             Record::Report(report) => selected = &report.account.id == account,
+//!             Record::Entry(entry) if selected && entry.status == Status::Booked => {
+//!                 entries.push(*entry);
+//!             }
+//!             _ => {}
+//!         }
 //!     }
-//!     writer.write_record(&record)?;
+//!     Ok(entries)
 //! }
-//! let xml = writer.finish()?;
-//! # Ok(())
-//! # }
+//! # let input = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/camt.xml"));
+//! # let id = AccountId::Iban("DE00000000000000000000".into());
+//! # let entries = booked_entries(&input[..], &id)?;
+//! # assert_eq!(entries.len(), 1);
+//! # assert_eq!(entries[0].reference.as_deref(), Some("001"));
+//! # Ok::<(), Error>(())
 //! ```
+//!
+//! ## Edit a report
+//!
+//! Pass the header and every record to the [writer](Writer), including report
+//! boundaries and supplementary data. If you change amounts or remove entries,
+//! update the balances and totals yourself. Buchfink does not reconcile them.
+//!
+//! ```
+//! use std::io::{Read, Write};
+//! use buchfink::camt::{Error, Reader, Writer};
+//!
+//! fn annotate(source: impl Read, out: impl Write, note: String) -> Result<(), Error> {
+//!     let mut reader = Reader::new(source)?;
+//!     let mut header = reader.header().clone();
+//!     header.additional_info = Some(note);
+//!     let mut writer = Writer::new(out, &header)?;
+//!     for record in reader.records() {
+//!         writer.write_record(&record?)?;
+//!     }
+//!     writer.finish()?;
+//!     Ok(())
+//! }
+//! # let input = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/camt.xml"));
+//! # let mut output = Vec::new();
+//! # annotate(&input[..], &mut output, "Updated".into())?;
+//! # let mut reader = Reader::new(&output[..])?;
+//! # assert_eq!(reader.header().additional_info.as_deref(), Some("Updated"));
+//! # reader.records().collect::<Result<Vec<_>, _>>()?;
+//! # Ok::<(), Error>(())
+//! ```
+//!
+//! Keep the original file if you need an exact copy. Buchfink preserves
+//! identifiers and [additional fields](element::Element), but can change XML
+//! formatting and numeric spelling. Buchfink does not check account checksums,
+//! external code lists or every constraint in the [ISO schema](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive?page=1).
 
 use std::io::{self, Read, Write};
 
@@ -79,10 +94,11 @@ pub mod element;
 mod fields;
 mod stream;
 
-/// The only supported document namespace.
+/// Expected namespace, useful when selecting a file version before reading.
 pub const NAMESPACE: &str = "urn:iso:std:iso:20022:tech:xsd:camt.052.001.08";
 
-/// Codec failure. Record numbers start at one; zero denotes the header.
+/// Read or write failure. `record` counts [`Record`] values, including report
+/// boundaries. Zero refers to the header, not the first entry.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A malformed or unsupported record, including document framing.
@@ -104,7 +120,11 @@ pub enum Error {
     },
 }
 
-/// Streams owned records after parsing the group header.
+/// Reads one document without collecting all its entries. Each entry
+/// includes its complete batch of underlying transactions.
+///
+/// The reader rejects DTDs, processing instructions, schema locations and
+/// external entity references. It does not fetch external resources.
 pub struct Reader<R: Read> {
     /// Buffered XML source.
     input: Input<R>,
@@ -116,7 +136,8 @@ pub struct Reader<R: Read> {
     state: Option<State>,
 }
 
-/// Writes one document, validating each record before buffering it.
+/// Writes one document to a byte stream. Finish the last report with
+/// [`Record::EndReport`] before calling [`Self::finish`].
 #[must_use = "call finish to close the document and flush the sink"]
 pub struct Writer<W: Write> {
     /// Buffered output without implicit writes on drop.
@@ -140,29 +161,33 @@ enum State {
     Trailer,
 }
 
-/// One unit of streaming, in document order.
+/// A report boundary, account entry or supplementary information.
+/// When copying a file, pass these to the writer in the order you read them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Record {
     /// Opens a report, including balances and summary fields.
     Report(Box<Report>),
-    /// One posting, not one row per underlying transaction.
+    /// One account movement, including any underlying transactions.
     Entry(Box<Entry>),
-    /// Closes the report with its optional `AddtlRptInf`.
+    /// Ends the current report. Use `None` if there is no closing note.
     EndReport(Option<String>),
-    /// One message-level `SplmtryData` block.
+    /// Additional bank data after all reports.
     Supplementary(Supplementary),
 }
 
-/// A local civil timestamp with the supplied offset, if any.
+/// A time as reported by the bank. An absent offset does not mean UTC.
+/// Use [`Self::local`] to get the bank's calendar date without converting it
+/// to your machine's time zone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timestamp {
     /// Wall-clock time as reported, without a UTC date shift.
     pub local: DateTime,
-    /// Numeric UTC offset, including zero for `Z`.
+    /// UTC offset, if supplied. `Some(Offset::UTC)` means the time is in UTC.
     pub offset: Option<Offset>,
 }
 
-/// ISO date or date-time choice.
+/// A bank may supply a calendar day without specifying a time. Match on
+/// this value instead of assuming midnight.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DateChoice {
     /// Calendar day without time.
@@ -171,34 +196,36 @@ pub enum DateChoice {
     DateTime(Timestamp),
 }
 
-/// Magnitude and currency, independent of direction and reversal.
+/// An unsigned amount. Use [`Entry::direction`] to determine the sign.
+/// The writer rejects negative values, more than 18 digits and more than
+/// five decimal places rather than rounding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Amount {
     /// Exact nonnegative amount.
     pub value: Decimal,
-    /// Three uppercase ASCII letters.
+    /// Currency of this amount, which can differ from the account currency.
     pub currency: Currency,
 }
 
-/// Account-relative movement.
+/// Direction of the movement from the account holder's perspective.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CreditDebit {
-    /// `CRDT`.
+    /// Funds credited to the account.
     Credit,
-    /// `DBIT`.
+    /// Funds debited from the account.
     Debit,
 }
 
-/// Entry status, preserving the external versus proprietary choice.
+/// Booking status. Match [`Self::Booked`] explicitly when computing booked totals.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
-    /// `BOOK`.
+    /// The bank has posted this entry to the account.
     Booked,
-    /// `PDNG`.
+    /// The entry has not yet been booked.
     Pending,
-    /// `INFO`.
+    /// For information only.
     Information,
-    /// Another external status code.
+    /// Another ISO status. Do not assume it means booked.
     Other(String),
     /// Bank-defined status.
     Proprietary(String),
@@ -216,7 +243,7 @@ pub enum BalanceCode {
 /// Cash account identifier.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AccountId {
-    /// International bank account number.
+    /// IBAN as supplied. The codec checks its shape, not its checksum.
     Iban(String),
     /// Identification in another scheme.
     Other(OtherId),
@@ -234,16 +261,17 @@ pub enum PartyChoice {
 /// Whether an account report is a copy, a duplicate, or both.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopyIndicator {
-    /// Copy of an original report (`COPY`).
+    /// Copy of an original report.
     Copy,
-    /// Duplicate of the original report (`DUPL`).
+    /// Duplicate of the original report.
     Duplicate,
-    /// Duplicate of a copy (`CODU`).
+    /// Duplicate of a copy.
     CopyDuplicate,
 }
 
 sequence! {
-    /// Message or report page information (`Pagination1`).
+    /// Page information supplied by the bank. The reader does not retrieve
+    /// subsequent pages or check that you have received them all.
     struct Pagination {
         /// Page number, up to five decimal digits.
         number: u64 => "PgNb",
@@ -253,7 +281,8 @@ sequence! {
 }
 
 sequence! {
-    /// Common group header (`GrpHdr`).
+    /// Metadata shared by all reports in the document. For the meaning of
+    /// individual fields, see the [ISO message definition report, section 2](https://www.iso20022.org/sites/default/files/documents/messages/mdr_part_2/ISO20022_MDRPart2_BankToCustomerCashManagement_2018_2019_v1_0.pdf).
     struct Header {
         /// Message identifier.
         message_id: String => "MsgId",
@@ -271,7 +300,8 @@ sequence! {
 }
 
 sequence! {
-    /// Account report metadata preceding the first entry.
+    /// The account, reporting period and balances for the following entries.
+    /// Read entries separately from [`Reader::records`] until [`Record::EndReport`].
     struct Report {
         /// Report identifier.
         id: String => "Id",
@@ -357,7 +387,8 @@ sequence! {
 }
 
 sequence! {
-    /// Account balance at a particular date or time.
+    /// One balance for an account. Check `kind` and `date` before choosing a
+    /// balance to display; a report can include several.
     struct Balance {
         /// Balance type and optional subtype.
         kind: BalanceType => "Tp",
@@ -375,7 +406,8 @@ sequence! {
 }
 
 sequence! {
-    /// A report entry (`Ntry`), including non-booked items.
+    /// A movement on the reported account. Check `status` before including
+    /// it in booked totals. `details` may be empty or describe many payments.
     struct Entry {
         /// Bank entry reference.
         reference: Option<String> => "NtryRef",
@@ -383,13 +415,13 @@ sequence! {
         amount: Amount => "Amt",
         /// Direction on the reported account.
         direction: CreditDebit => "CdtDbtInd",
-        /// Whether this reverses a previous movement.
+        /// Whether this reverses an earlier entry. Do not invert `direction` again.
         reversal: Option<bool> => "RvslInd",
         /// Booking status.
         status: Status => "Sts",
-        /// Booking date or timestamp, when available.
+        /// When the bank recorded the entry, if supplied.
         booking_date: Option<DateChoice> => "BookgDt",
-        /// Value date or timestamp, when available.
+        /// When the amount takes effect for interest calculations.
         value_date: Option<DateChoice> => "ValDt",
         /// Account servicer's reference.
         servicer_reference: Option<String> => "AcctSvcrRef",
@@ -411,7 +443,7 @@ sequence! {
         interest: Option<Element> => "Intrst",
         /// Card entry information.
         card: Option<Element> => "CardTx",
-        /// Independent batch and transaction groups.
+        /// Payment breakdown. The amounts here are part of the entry, not extra postings.
         details: Vec<Details> => "NtryDtls",
         /// Additional entry information.
         additional_info: Option<String> => "AddtlNtryInf",
@@ -505,7 +537,7 @@ sequence! {
 }
 
 sequence! {
-    /// One entry details group (`NtryDtls`).
+    /// A group of payments contributing to an [`Entry`].
     #[derive(Default)]
     struct Details {
         /// Optional batch metadata.
@@ -516,7 +548,8 @@ sequence! {
 }
 
 sequence! {
-    /// Batch metadata independent of the included transaction details.
+    /// Totals reported by the bank. The file may only include details for
+    /// some payments, so `count` need not match the length of `transactions`.
     #[derive(Default)]
     struct Batch {
         /// Original message identifier.
@@ -533,7 +566,8 @@ sequence! {
 }
 
 sequence! {
-    /// One transaction underlying an entry (`TxDtls`).
+    /// One payment within an entry. Look here for the parties, payment
+    /// references and remittance information.
     #[derive(Default)]
     struct Transaction {
         /// Transaction identifiers.
@@ -592,7 +626,8 @@ sequence! {
 }
 
 sequence! {
-    /// Transaction references, not interpreted as numbers.
+    /// Identifiers for matching payments to other records. Keep them as
+    /// text: leading zeros can be significant.
     #[derive(Default)]
     struct References {
         /// Message identifier.
@@ -673,7 +708,7 @@ sequence! {
 sequence! {
     /// Financial institution and optional branch.
     struct Agent {
-        /// Institution identification, including any `BICFI`.
+        /// Bank details, including the BIC if supplied.
         institution: Institution => "FinInstnId",
         /// Branch identification.
         branch: Option<Element> => "BrnchId",
@@ -700,7 +735,8 @@ sequence! {
 }
 
 sequence! {
-    /// Remittance fields, without merging or trimming lines.
+    /// Payment notes and invoice references. Check both fields: structured
+    /// references may be present even when the free-text lines are empty.
     #[derive(Default)]
     struct Remittance {
         /// Individual free-text lines.
@@ -769,7 +805,8 @@ impl Header {
 }
 
 impl Report {
-    /// Starts a report without optional metadata or balances.
+    /// Creates a report for one account. Write it as [`Record::Report`] and
+    /// close it with [`Record::EndReport`], even if it has no entries.
     pub fn new(id: String, account: Account) -> Self {
         Self {
             id,
@@ -806,7 +843,8 @@ impl Account {
 }
 
 impl Entry {
-    /// Creates an entry containing only the required fields.
+    /// Creates an entry without dates or payment details. Use a nonnegative
+    /// amount for both credits and debits.
     pub fn new(
         amount: Amount,
         direction: CreditDebit,

@@ -1,4 +1,4 @@
-//! Namespace-aware, bounded-depth XML subtrees for individual fields.
+//! Inspect additional bank data that has no dedicated Rust type.
 
 use std::io::{self, BufReader, Read};
 
@@ -11,8 +11,21 @@ use xml::{
 
 use super::{Error, NAMESPACE};
 
-/// A retained XML field. Names and markup come only from the parser or
-/// fixed schema tags, never from interpolated user text.
+/// A read-only field from a CAMT document. Leave it in place when editing
+/// other fields to carry it through to the output.
+///
+/// Use [`Self::children`] to inspect a nested field. For example, to find
+/// an address line in [`Party::address`](super::Party::address):
+///
+/// ```
+/// use buchfink::camt::Party;
+///
+/// fn first_address_line(party: &Party) -> Option<&str> {
+///     party.address.as_ref()?.children()
+///         .find(|child| child.name() == "AdrLine")?
+///         .text()
+/// }
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Element(Box<Data>);
 
@@ -37,7 +50,8 @@ enum Node {
 }
 
 impl Element {
-    /// Returns the CAMT tag or qualified extension name.
+    /// Returns the local name for a CAMT field. Names in a bank extension
+    /// may include a namespace prefix.
     pub fn name(&self) -> &str {
         &self.0.name
     }
@@ -59,7 +73,8 @@ impl Element {
         })
     }
 
-    /// Returns simple text without trimming, or `None` for nested markup.
+    /// Returns untrimmed text, `Some("")` for an empty element, or `None` if
+    /// there are children. This does not concatenate descendant text.
     pub fn text(&self) -> Option<&str> {
         match self.0.content.as_slice() {
             [Node::Text(text)] => Some(text),

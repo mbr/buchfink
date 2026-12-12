@@ -1,38 +1,14 @@
-//! A streaming subset of the [hledger journal format][journal].
+//! Read and write ordinary transactions in [hledger journals][journal].
 //!
-//! UTF-8 input uses spaces and tabs, with LF or CRLF line endings. Records
-//! preserve top-level `#` and `;` comments and blank lines (which separate
-//! preceding comments from transactions). A transaction starts in column
-//! one with `YYYY-MM-DD` (also `/` or `.`, padding optional on month and
-//! day). It can have a secondary date, status, code, description and
-//! comments. Separate fields with whitespace. Codes must be nonempty and
-//! cannot contain `)` or `;`.
+//! Each [`Transaction`] contains all its postings. To let hledger calculate
+//! the balancing amount, leave one posting's amount unset. Buchfink preserves
+//! the omission as `None`. If you supply every amount, each commodity must
+//! balance exactly.
 //!
-//! Each transaction needs at least two regular postings. One amount may be
-//! omitted; it stays omitted. Otherwise each commodity must balance exactly,
-//! without implied conversions. Posting marks are explicit, not inherited.
-//!
-//! Write account names with single internal spaces. As in hledger, **two**
-//! spaces or tabs delimit the amount or comment; `bank 10` is one account
-//! name. Account components cannot be empty or padded. Special syntax
-//! characters such as `;`, `=`, `@`, braces and brackets are reserved.
-//!
-//! Amounts support prefix, suffix and quoted commodities, decimal points
-//! or commas, and three-digit groups separated by spaces or the other
-//! punctuation mark. A lone `,` or `.` is decimal. Write `0,5`, not `,5`.
-//! Quantities must fit [`rust_decimal::Decimal`] exactly. See
-//! [`amount::Amount`].
-//!
-//! Ordinary tags remain comment text. Posting date overrides, virtual
-//! accounts, costs, assertions, expressions, exponents, partial primary
-//! dates, rules and directives (including `include`) are unsupported.
-//! No files or processes are consulted. Read to EOF to validate the input.
-//! Output normalises dates, indentation, field padding and line endings.
+//! ## Record a purchase
 //!
 //! ```
-//! use buchfink::hledger::{
-//!     Posting, Reader, Record, Status, Transaction, Writer, amount::Amount,
-//! };
+//! use buchfink::hledger::{Posting, Record, Transaction, Writer, amount::Amount};
 //! use jiff::civil::date;
 //! use rust_decimal::Decimal;
 //!
@@ -41,20 +17,52 @@
 //!     Posting::with_amount("expenses:food", amount)?,
 //!     Posting::new("assets:bank")?,
 //! ];
-//! let mut payment = Transaction::new(
-//!     date(2025, 3, 7), "Example Shop | lunch", postings,
-//! );
-//! payment.status = Status::Cleared;
-//! payment.code = Some("0007".into());
-//! let record = Record::Transaction(payment);
+//! let lunch = Transaction::new(date(2025, 3, 7), "Example Shop | lunch", postings);
 //! let mut writer = Writer::new(Vec::new());
-//! writer.write_record(&record)?;
-//! let bytes = writer.finish()?;
-//! let mut reader = Reader::new(bytes.as_slice());
-//! let records = reader.records().collect::<Result<Vec<_>, _>>()?;
-//! assert!(records == [record]);
+//! writer.write_record(&Record::Transaction(lunch))?;
+//! let journal = writer.finish()?;
+//! # assert_eq!(journal, b"2025-03-07 Example Shop | lunch\n    expenses:food  12.30 EUR\n    assets:bank\n");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! The resulting journal looks like this:
+//!
+//! ```text
+//! 2025-03-07 Example Shop | lunch
+//!     expenses:food  12.30 EUR
+//!     assets:bank
+//! ```
+//!
+//! ## Read an existing journal
+//!
+//! [`Reader::records`] also yields standalone comments and blank lines. Keep
+//! them when rewriting a journal, or match only [`Record::Transaction`] for
+//! reporting. For example, to find payments to a particular payee:
+//!
+//! ```
+//! use std::io::Read;
+//! use buchfink::hledger::{Error, Reader, Record, Transaction};
+//!
+//! fn payments(source: impl Read, payee: &str) -> Result<Vec<Transaction>, Error> {
+//!     let mut matches = Vec::new();
+//!     for record in Reader::new(source).records() {
+//!         if let Record::Transaction(tx) = record? && tx.payee() == payee {
+//!             matches.push(tx);
+//!         }
+//!     }
+//!     Ok(matches)
+//! }
+//! # let input = b"; Meals\n\n2025-03-07 Example Shop | lunch\n    expenses:food  12.30 EUR\n    assets:bank\n";
+//! # let found = payments(&input[..], "Example Shop")?;
+//! # assert_eq!(found.len(), 1);
+//! # assert_eq!(found[0].note(), "lunch");
+//! # assert!(found[0].postings[1].amount.is_none());
+//! # Ok::<(), Error>(())
+//! ```
+//!
+//! Buchfink handles a subset of hledger. Directives (including `include`),
+//! virtual postings, costs, assertions, rules, expressions and posting date
+//! overrides are unsupported. The reader never opens other files.
 //!
 //! [journal]: https://hledger.org/journal.html#journal
 
@@ -72,26 +80,28 @@ use crate::output::Output;
 pub mod amount;
 mod journal;
 
-/// One top-level entry, in source order.
+/// A journal item. Comments attached to a transaction or posting travel
+/// with it rather than appearing as separate records.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Record {
     /// A complete transaction with its indented lines.
     Transaction(Transaction),
-    /// An unindented comment, including the leading `;` or `#`.
+    /// Standalone comment. Include the leading `;` or `#` when creating one.
     Comment(String),
     /// A blank line outside a transaction.
     Blank,
 }
 
-/// An explicit reconciliation mark on a transaction or posting.
+/// Reconciliation status as written. A posting does not inherit the
+/// transaction's status in this representation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Status {
-    /// No mark was written.
+    /// No explicit status.
     #[default]
     Unmarked,
-    /// Marked `!`.
+    /// Pending (`!`).
     Pending,
-    /// Marked `*`.
+    /// Cleared (`*`).
     Cleared,
 }
 
@@ -109,7 +119,8 @@ pub enum SecondaryDate {
     },
 }
 
-/// Semicolon comments, excluding markers and one optional following space.
+/// Comments attached to a transaction or posting. Supply the text without
+/// a leading semicolon. Tags remain part of the text.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Comments {
     /// Same-line text, possibly empty.
@@ -118,16 +129,19 @@ pub struct Comments {
     pub continuation: Vec<String>,
 }
 
-/// An ordinary journal transaction, before amount inference.
+/// A dated transaction with at least two postings.
+///
+/// Use [`Self::payee`] and [`Self::note`] to split the description. If the
+/// description has no `|`, both methods return the entire description.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transaction {
     /// Primary calendar date.
     pub date: Date,
-    /// Optional date after `=`.
+    /// Optional second date, for example when the payment cleared.
     pub secondary_date: Option<SecondaryDate>,
     /// Transaction-level mark.
     pub status: Status,
-    /// Text inside parentheses, preserving leading zeros.
+    /// Optional reference such as a cheque number. Omit the parentheses.
     pub code: Option<String>,
     /// Entire description, including any payee/note separator.
     pub description: String,
@@ -138,7 +152,9 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// Constructs an unmarked transaction. The writer validates the entry.
+    /// Creates an unmarked transaction. Pass `payee | note` as the description
+    /// to make the two parts accessible separately. The [writer](Writer::write_record)
+    /// checks the completed transaction, including its balance.
     pub fn new(date: Date, description: impl Into<String>, postings: Vec<Posting>) -> Self {
         Self {
             date,
@@ -166,8 +182,8 @@ impl Transaction {
     }
 }
 
-/// A colon-separated name of a regular account. An amount, posting mark,
-/// comment or virtual account cannot be embedded in the name.
+/// A regular account such as `assets:current account`. Use [`Posting`] to
+/// set its amount, status and comments separately.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AccountName(String);
 
@@ -177,7 +193,8 @@ pub struct AccountName(String);
 pub struct InvalidAccount;
 
 impl AccountName {
-    /// Validates each component before storing the account name.
+    /// Returns [`InvalidAccount`] for empty or padded components, reserved
+    /// syntax or repeated spaces. Single spaces within a name are fine.
     pub fn new(name: impl Into<String>) -> Result<Self, InvalidAccount> {
         let name = name.into();
         if name.starts_with(['!', '*', '#', '('])
@@ -215,7 +232,8 @@ impl fmt::Display for AccountName {
     }
 }
 
-/// One real account movement.
+/// One side of a transaction. The amount is signed: a debit is positive
+/// and a credit is negative.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Posting {
     /// Explicit posting mark, independent of the transaction mark.
@@ -229,7 +247,9 @@ pub struct Posting {
 }
 
 impl Posting {
-    /// Constructs an unmarked posting with an omitted amount.
+    /// Creates a posting for hledger to balance. Only one posting per
+    /// transaction can omit its amount. Returns [`InvalidAccount`] for an
+    /// unsupported [account name](AccountName::new).
     pub fn new(account: impl Into<String>) -> Result<Self, InvalidAccount> {
         Ok(Self {
             status: Status::Unmarked,
@@ -239,7 +259,8 @@ impl Posting {
         })
     }
 
-    /// Constructs an unmarked posting with an explicit amount.
+    /// Creates a posting with a signed amount. The same [account name
+    /// checks](AccountName::new) apply as for [`Self::new`].
     pub fn with_amount(account: impl Into<String>, amount: Amount) -> Result<Self, InvalidAccount> {
         Ok(Self {
             amount: Some(amount),
@@ -270,7 +291,11 @@ pub enum Error {
     },
 }
 
-/// A UTF-8 journal reader with one line of lookahead.
+/// Reads a UTF-8 journal one transaction, comment or blank line at a time.
+///
+/// Supply full dates including the year. A single space inside an account
+/// name is significant: `bank 10` is one name, while `bank  10` specifies
+/// an amount. See [`Amount`] for decimal separators and commodity notation.
 pub struct Reader<R: Read> {
     /// Buffered input owned by this reader.
     source: BufReader<R>,
@@ -283,7 +308,8 @@ pub struct Reader<R: Read> {
 }
 
 impl<R: Read> Reader<R> {
-    /// Buffers a byte stream without reading ahead yet.
+    /// Opens a journal. I/O and validation errors surface when iterating
+    /// over [`Self::records`].
     pub fn new(source: R) -> Self {
         Self {
             source: BufReader::new(source),
@@ -293,7 +319,8 @@ impl<R: Read> Reader<R> {
         }
     }
 
-    /// Yields owned records, stopping permanently after the first error.
+    /// Yields owned records from the current position. The reader checks
+    /// the whole transaction before returning it and stops on the first error.
     pub fn records(&mut self) -> impl Iterator<Item = Result<Record, Error>> + '_ {
         std::iter::from_fn(|| {
             if self.done {
@@ -368,7 +395,8 @@ impl<R: Read> Reader<R> {
     }
 }
 
-/// Writes complete, validated journal records to a buffered sink.
+/// Writes a UTF-8 journal. Amounts keep their notation, but indentation,
+/// dates and line endings can change. Call [`Self::finish`] to flush it.
 #[must_use = "call finish to flush the journal and check for errors"]
 pub struct Writer<W: Write> {
     /// Sink that never retries a partially written record.
@@ -378,7 +406,7 @@ pub struct Writer<W: Write> {
 }
 
 impl<W: Write> Writer<W> {
-    /// Buffers a byte sink.
+    /// Starts a journal in the supplied destination.
     pub fn new(sink: W) -> Self {
         Self {
             output: Output::new(sink),
@@ -386,7 +414,10 @@ impl<W: Write> Writer<W> {
         }
     }
 
-    /// Validates and writes one entry, without inserting blank records.
+    /// Writes one journal item. Supply [`Record::Blank`] for a blank line.
+    ///
+    /// On [`Error::Invalid`], correct the record and try it again. On
+    /// [`Error::Io`], discard the incomplete output.
     pub fn write_record(&mut self, record: &Record) -> Result<(), Error> {
         let line = self.line;
         let text = journal::encode(record, line)?;
@@ -397,7 +428,7 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Flushes the journal and returns the original sink.
+    /// Flushes the journal and returns the destination.
     pub fn finish(self) -> Result<W, Error> {
         self.output.finish().map_err(|source| Error::Io {
             line: self.line,

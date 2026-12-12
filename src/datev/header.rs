@@ -1,4 +1,8 @@
-//! DATEV header 700. Format identity determines the entire record layout.
+//! Choose which records to write and identify the client and fiscal year.
+//!
+//! Use [`Format::Bookings`] with a [`Batch`] for journal entries or
+//! [`Format::AccountLabels`] for account names. When reading, inspect
+//! [`Reader::header`](super::Reader::header) before iterating.
 
 use jiff::civil::{Date, DateTime};
 
@@ -13,7 +17,7 @@ use super::{
 };
 use crate::code::Currency;
 
-/// One-based field descriptions in wire order, including empty positions.
+/// Header field names. For an error on line 1, use `COLUMNS.get(column - 1)`.
 pub const COLUMNS: [&str; 31] = [
     "Kennzeichen",
     "Versionsnummer",
@@ -49,7 +53,7 @@ pub const COLUMNS: [&str; 31] = [
 ];
 
 codes! {
-    /// Original producer, independent of the program code in field 8.
+    /// Who created the input file. Buchfink always writes [`Producer::External`].
     pub enum Producer, ProducerCode, true {
         /// Export from a DATEV application (`DTVF`).
         Datev = "DTVF",
@@ -84,7 +88,10 @@ codes! {
     }
 }
 
-/// Movement-only metadata (fields 15 through 22).
+/// Settings shared by every booking in a batch.
+///
+/// Choose a period within the client's fiscal year. The writer rejects
+/// bookings whose document dates fall outside this inclusive interval.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Batch {
     /// Inclusive first day of the posting period.
@@ -99,23 +106,24 @@ pub struct Batch {
     pub booking_type: BookingType,
     /// Reporting basis.
     pub purpose: ReportingPurpose,
-    /// Explicit header lock. Individual rows can lock the entire batch too.
+    /// Request a lock on import. Setting this to `false` is insufficient if
+    /// any booking requests a lock. See [`Writer::locked`](super::Writer::locked).
     pub locked: bool,
     /// Base currency code, not inferred from the chart of accounts.
     pub currency: Currency,
 }
 
-/// Supported category, name and version combinations.
+/// Selects which kind of [`Record`](super::Record) belongs in a file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Format {
-    /// `21`, `Buchungsstapel`, version `13`.
+    /// Bookings for one posting period (Buchungsstapel).
     Bookings(Batch),
-    /// `20`, `Kontenbeschriftungen`, version `3`.
+    /// Account names, optionally in multiple languages (Kontenbeschriftungen).
     AccountLabels,
 }
 
 impl Format {
-    /// Returns the canonical row-two schema.
+    /// Returns the column names used by the writer for this record type.
     pub fn columns(&self) -> &'static [&'static str] {
         match self {
             Self::Bookings(_) => &booking::COLUMNS,
@@ -140,10 +148,11 @@ impl Format {
     }
 }
 
-/// File metadata. Empty optional strings represent empty DATEV fields.
+/// Metadata for one file. Use [`Self::new`] to start a new export or clone
+/// a reader's header and update it. Leave unused text fields empty.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Header {
-    /// Source provenance. The writer always emits [`Producer::External`].
+    /// Original producer. Changing this does not change the output format.
     pub producer: Producer,
     /// Record layout and, for bookings, posting period and lock policy.
     pub format: Format,
@@ -159,9 +168,11 @@ pub struct Header {
     pub consultant: String,
     /// Client identifier, retaining leading zeros.
     pub client: String,
-    /// First day of the fiscal year used for document dates.
+    /// Pass this date to [`booking::DocumentDate::resolve`] to recover the
+    /// calendar year of each booking.
     pub fiscal_year_start: Date,
-    /// Configured general ledger account width, from four to eight digits.
+    /// Client's [general ledger account width](https://apps.datev.de/help-center/documents/1071499),
+    /// from four to eight digits. Personal accounts may have one extra digit.
     pub account_length: u8,
     /// Chart of accounts (`Sachkontenrahmen`), e.g. `04`.
     pub chart: String,
@@ -172,7 +183,11 @@ pub struct Header {
 }
 
 impl Header {
-    /// Constructs third-party metadata with optional text fields empty.
+    /// Starts an export with the supplied client settings and creation time.
+    ///
+    /// Pass the consultant and client numbers as text to keep leading zeros.
+    /// Use the start of the fiscal year, even for a single month's bookings.
+    /// [`Writer::new`](super::Writer::new) validates the completed header.
     pub fn new(
         format: Format,
         created_at: DateTime,

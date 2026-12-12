@@ -10,7 +10,8 @@ use super::{
 use crate::output::Output;
 
 impl<R: Read> Reader<R> {
-    /// Reads the envelope and group header of a single document.
+    /// Opens a single XML document and reads its header. A successful return
+    /// does not mean the reports are complete. Read [`Self::records`] to the end.
     pub fn new(source: R) -> Result<Self, Error> {
         let mut input = Input::new(source);
         input.open("Document")?;
@@ -25,12 +26,15 @@ impl<R: Read> Reader<R> {
         })
     }
 
-    /// Returns message metadata shared by all reports.
+    /// Returns the message metadata. Clone it before iterating if you need
+    /// to keep it alongside the records.
     pub fn header(&self) -> &Header {
         &self.header
     }
 
-    /// Continues from the current record, stopping permanently on failure.
+    /// Yields owned records from the current position. The first error ends
+    /// iteration, including on subsequent calls. Reading past the final report
+    /// checks for trailing data.
     pub fn records(&mut self) -> impl Iterator<Item = Result<Record, Error>> + '_ {
         std::iter::from_fn(|| {
             let state = self.state.take()?;
@@ -113,7 +117,8 @@ impl<R: Read> Reader<R> {
 }
 
 impl<W: Write> Writer<W> {
-    /// Validates and writes the opening envelope and group header.
+    /// Starts a UTF-8 document with the supplied header. The next record must
+    /// be [`Record::Report`].
     pub fn new(sink: W, header: &Header) -> Result<Self, Error> {
         let mut xml = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><Document xmlns="{NAMESPACE}"><BkToCstmrAcctRpt>"#
@@ -133,7 +138,12 @@ impl<W: Write> Writer<W> {
         })
     }
 
-    /// Validates and buffers one record in document order.
+    /// Writes a record in the current report or starts the next one.
+    ///
+    /// Write a [`Record::Report`], its entries and a [`Record::EndReport`] for
+    /// each account report. Write supplementary data after the last report.
+    /// On [`Error::Invalid`], you can correct the record and try again. On
+    /// [`Error::Io`], discard the incomplete output.
     pub fn write_record(&mut self, record: &Record) -> Result<(), Error> {
         let mut xml = String::new();
         let state = self
@@ -154,7 +164,8 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Requires a complete report, closes the document and flushes the sink.
+    /// Closes the document, flushes it and returns the destination. Fails if
+    /// you haven't written a report or the last report is still open.
     pub fn finish(mut self) -> Result<W, Error> {
         if !matches!(self.state, State::Between | State::Trailer) {
             return Err(Error::Invalid {

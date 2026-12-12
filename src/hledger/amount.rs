@@ -1,18 +1,31 @@
-//! Exact [journal amounts](https://hledger.org/journal.html#amounts).
+//! Create [hledger amounts](https://hledger.org/journal.html#amounts) or
+//! compare quantities independently of how they were written.
 
 use std::{fmt, str::FromStr};
 
 use rust_decimal::Decimal;
 
-/// A quantity with its original sign, separators and commodity notation.
+/// A signed quantity and optional commodity, with the original notation.
 ///
-/// Parse a literal such as `-$1,200.00`, `EUR -2,50` or `3 "Fund 1"` to
-/// specify the notation. Use [`From<Decimal>`] for bare numbers or
-/// [`Amount::with_commodity`] for a conventional suffix. Equality includes
-/// notation; compare [`Self::quantity`] and [`Self::commodity`] for value.
-/// Unquoted symbols use letters or common currency signs. Quote symbols
-/// containing digits or punctuation. Quotes and semicolons are not allowed
-/// inside a symbol.
+/// Use [`Self::with_commodity`] for a new posting or `Amount::from(decimal)`
+/// for a bare number. Parse a journal literal to preserve its spelling.
+/// A single comma or period is a decimal separator: `1,234` means `1.234`.
+/// Values that cannot be represented exactly as [`Decimal`] are rejected.
+///
+/// Equality includes notation. To compare the economic amounts, check both
+/// the quantity and the commodity:
+///
+/// ```
+/// use buchfink::hledger::amount::Amount;
+/// use rust_decimal::Decimal;
+///
+/// let imported: Amount = "EUR 12,30".parse()?;
+/// let created = Amount::with_commodity(Decimal::new(1230, 2), "EUR")?;
+/// assert_eq!(imported.quantity(), created.quantity());
+/// assert_eq!(imported.commodity(), created.commodity());
+/// assert_ne!(imported, created);
+/// # Ok::<(), buchfink::hledger::amount::InvalidAmount>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Amount {
     /// Validated literal, excluding surrounding whitespace.
@@ -29,7 +42,9 @@ pub struct Amount {
 pub struct InvalidAmount(pub(super) &'static str);
 
 impl Amount {
-    /// Constructs a suffix amount, quoting the symbol when necessary.
+    /// Puts the symbol after the quantity and quotes it if needed. Pass the
+    /// symbol itself, e.g. `Fund 1`, without surrounding quotes.
+    /// Empty symbols, quotes, semicolons and control characters are rejected.
     pub fn with_commodity(quantity: Decimal, symbol: &str) -> Result<Self, InvalidAmount> {
         validate_symbol(symbol)?;
         let notation = if symbol.chars().all(simple) {
@@ -54,7 +69,7 @@ impl Amount {
         self.commodity.as_deref()
     }
 
-    /// Returns the native literal, including any symbol and quotes.
+    /// Returns the text that the journal writer will use for this amount.
     pub fn as_str(&self) -> &str {
         &self.notation
     }

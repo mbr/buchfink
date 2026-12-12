@@ -1,7 +1,17 @@
-//! Country and currency codes shared by the DATEV and CAMT codecs.
+//! Use the same country and currency codes in DATEV and CAMT records.
 //!
-//! These types check the wire alphabet and length, not registry membership.
-//! That keeps historical codes and special country codes such as `XI` usable.
+//! Use [`Currency::EUR`] or [`Currency::USD`] directly. For other currencies,
+//! call [`Currency::new`]. Both types check spelling, not whether a code is
+//! currently assigned, so you can also read historical data.
+//!
+//! ```
+//! use buchfink::code::{Country, Currency};
+//!
+//! let currency = Currency::new("CHF")?;
+//! let country = Country::new("CH")?;
+//! assert!(Currency::new("chf").is_err());
+//! # Ok::<(), &'static str>(())
+//! ```
 
 use std::{fmt, str::FromStr};
 
@@ -13,7 +23,8 @@ macro_rules! code {
         pub struct $name([u8; $size]);
 
         impl $name {
-            /// Checks the exact length and uppercase ASCII spelling.
+            /// Returns an error for the wrong number of letters, lowercase
+            /// letters or non-ASCII input. Whitespace is not trimmed.
             pub fn new(code: &str) -> Result<Self, &'static str> {
                 let bytes: [u8; $size] = code.as_bytes().try_into().map_err(|_| $error)?;
                 if !bytes.iter().all(u8::is_ascii_uppercase) {

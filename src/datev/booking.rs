@@ -1,5 +1,8 @@
-//! Buchungsstapel 13. Column numbers follow the DATEV field table; the
-//! headings follow the CSV examples, not the abbreviated table captions.
+//! Create and inspect individual bookings in a [DATEV batch](https://developer.datev.de/de/file-format/details/datev-format/format-description/booking-batch).
+//!
+//! Start with [`Booking::new`] and set only the optional fields you need.
+//! [`Writer::write_record`](super::Writer::write_record) checks the booking
+//! against the batch period, account width and currency.
 
 use std::{fmt, str::FromStr};
 
@@ -21,9 +24,9 @@ use crate::code::{Country, Currency};
 codes! {
     /// Direction relative to the account, not the counter-account.
     pub enum Side, SideCode, true {
-        /// Soll.
+        /// Debit `account` and credit `counter_account` (Soll).
         Debit = "S",
-        /// Haben.
+        /// Credit `account` and debit `counter_account` (Haben).
         Credit = "H",
     }
 }
@@ -53,7 +56,7 @@ codes! {
 }
 
 codes! {
-    /// Payment method for municipal open items. Output omits leading zeros.
+    /// Payment method for municipal open items.
     pub enum PaymentMethod, PaymentCode, false {
         /// Collection by direct debit.
         DirectDebit = "1" | "01",
@@ -122,7 +125,18 @@ codes! {
     }
 }
 
-/// Yearless document date (`TTMM`), not a calendar date in the export year.
+/// The day and month on the supporting document. Use [`Self::resolve`]
+/// with the file's fiscal year start to get a calendar date.
+///
+/// ```
+/// use buchfink::datev::booking::DocumentDate;
+/// use jiff::civil::date;
+///
+/// let fiscal_start = date(2023, 7, 1);
+/// let day = DocumentDate::new(31, 1)?;
+/// assert_eq!(day.resolve(fiscal_start), Some(date(2024, 1, 31)));
+/// # Ok::<(), &'static str>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DocumentDate {
     /// Day of month.
@@ -149,8 +163,8 @@ impl DocumentDate {
         self.month
     }
 
-    /// Resolves the occurrence in the fiscal year, including a possible
-    /// January rollover. Returns `None` for a nonexistent leap day.
+    /// Returns the first occurrence on or after `fiscal_year_start` within
+    /// that fiscal year. Returns `None` if the date does not exist.
     pub fn resolve(self, fiscal_year_start: Date) -> Option<Date> {
         let next = (self.month, self.day) < (fiscal_year_start.month(), fiscal_year_start.day());
         Date::new(
@@ -200,12 +214,13 @@ impl Codec for DayMonth {
     }
 }
 
-/// A populated pair of linked information fields. Array indices preserve gaps.
+/// One piece of supporting information. Supply both strings or leave the
+/// slot `None`. Empty slots do not change the positions of later items.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Information {
-    /// Information type (`Art`).
+    /// Label for the value, up to 20 characters.
     pub kind: String,
-    /// Information content (`Inhalt`).
+    /// Value associated with the label, up to 210 characters.
     pub content: String,
 }
 
@@ -260,9 +275,9 @@ macro_rules! pair_names {
 /// Keeps field numbers, public types, column labels and both directions of
 /// conversion together. Only the five mandatory fields need constructor args.
 macro_rules! booking {
-    (|$header:ident| required { $($n:literal $key:ident: $ty:ty, $label:literal, $codec:expr;)+ }
-     optional { $($i:literal $field:ident: $value:ty, $name:literal, $rule:expr;)+ }) => {
-        /// Row-two headings, in wire order.
+    (|$header:ident| required { $($(#[$required:meta])+ $n:literal $key:ident: $ty:ty, $label:literal, $codec:expr;)+ }
+     optional { $($(#[$optional:meta])+ $i:literal $field:ident: $value:ty, $name:literal, $rule:expr;)+ }) => {
+        /// Use `COLUMNS.get(column - 1)` to look up a booking error's column name.
         pub const COLUMNS: [&str; 125] = {
             let mut names = [""; 125];
             $(names[$n - 1] = $label;)+
@@ -279,24 +294,44 @@ macro_rules! booking {
             names
         };
 
-        /// A booking. Empty strings mean absent text or identifiers; optional
-        /// numeric fields preserve the distinction between empty and zero.
-        /// Field 101 (`advance_revenue_account`) distinguishes an absent
-        /// value from DATEV's explicit unused marker `Some(0)`.
-        /// Field 114 (`locked`) is independent of the header: `None` requests
-        /// DATEV's automatic lock, not an explicit opt-out.
+        /// One debit and its corresponding credit. Empty strings and `None`
+        /// indicate missing values. An explicit zero or `false` can have a
+        /// different meaning, especially for [`Self::locked`].
+        ///
+        /// When preparing a file for import, supply `partner_bank` and
+        /// `mandate_reference` together. A `service_date` needs a `tax_period_date`,
+        /// shareholder details need a `participant_number`, and tax key `49`
+        /// needs a `bu49_type`. The writer never invents missing values.
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub struct Booking {
-            $(#[doc = concat!("Field ", $n, ": ", $label, ".")] pub $key: $ty,)+
-            $(#[doc = concat!("Field ", $i, ": ", $name, ".")] pub $field: $value,)+
-            /// Document information in fields 21-36.
+            $($(#[$required])+ pub $key: $ty,)+
+            $($(#[$optional])+ pub $field: $value,)+
+            /// Supporting information from the source document.
             pub document_info: [Option<Information>; 8],
-            /// Additional information in fields 48-87.
+            /// Additional notes attached to this booking.
             pub additional_info: [Option<Information>; 20],
         }
 
         impl Booking {
-            /// Creates a booking with only the required fields populated.
+            /// Creates a booking in the batch currency with no optional fields set.
+            ///
+            /// Supply a positive amount even for credits. Use `side` to choose
+            /// which account to debit. Validation happens when you write.
+            ///
+            /// ```
+            /// use buchfink::datev::booking::{Booking, DocumentDate, Side};
+            /// use rust_decimal::Decimal;
+            ///
+            /// let mut payment = Booking::new(
+            ///     Decimal::new(1234, 2),
+            ///     Side::Debit,
+            ///     1800,
+            ///     10001,
+            ///     DocumentDate::new(31, 1)?,
+            /// );
+            /// payment.document_1 = "INV-42".into();
+            /// # Ok::<(), &'static str>(())
+            /// ```
             pub fn new($($key: $ty),+) -> Self {
                 Self { $($key,)+ $($field: Default::default(),)+
                     document_info: Default::default(), additional_info: Default::default() }
@@ -331,76 +366,146 @@ macro_rules! booking {
 
 booking! {
     |header| required {
+        /// Positive amount, with at most two decimal places. Use `side` for direction.
         1 amount: Decimal, "Umsatz (ohne Soll/Haben-Kz)", Amount::Turnover;
+        /// Whether `account` receives the debit or the credit.
         2 side: Side, "Soll/Haben-Kennzeichen", SideCode;
+        /// Account number, without leading zeros.
         7 account: u32, "Konto", header.account();
+        /// Account on the opposite side. Supply any tax key separately.
         8 counter_account: u32, "Gegenkonto (ohne BU-Schlüssel)", header.account();
+        /// Date of the supporting document. Must fall within the batch period.
         10 document_date: DocumentDate, "Belegdatum", DayMonth;
     }
     optional {
+        /// Currency of `amount`. `None` uses the batch currency.
         3 currency: Option<Currency>, "WKZ Umsatz", Optional(Quoted(Currency::new));
+        /// Required for foreign currency bookings, along with `base_amount` and `base_currency`.
         4 exchange_rate: Option<Decimal>, "Kurs", Optional(Amount::Rate);
+        /// Amount in the batch currency. Supply the conversion yourself.
         5 base_amount: Option<Decimal>, "Basis-Umsatz", Optional(Amount::Turnover);
+        /// Must match the batch currency when `base_amount` is set.
         6 base_currency: Option<Currency>, "WKZ Basis-Umsatz", Optional(Quoted(Currency::new));
+        /// DATEV tax key, kept as text to preserve leading zeros.
         9 tax_key: String, "BU-Schlüssel", Key(4);
+        /// Invoice or document number used for matching open items.
         11 document_1: String, "Belegfeld 1", Document;
+        /// Second document reference or open-item processing information.
         12 document_2: String, "Belegfeld 2", Document;
+        /// Cash discount deducted from a payment.
         13 discount: Option<Decimal>, "Skonto", Optional(Amount::Discount);
+        /// Booking description, up to 60 characters.
         14 text: String, "Buchungstext", Text(60);
+        /// Exclude the open item from reminders or payment proposals.
         15 item_blocked: Option<bool>, "Postensperre", Optional(Flag);
+        /// Address reference for a shared customer or supplier account.
         16 address_number: String, "Diverse Adressnummer", Word(9);
+        /// Bank details reference for the business partner, not an account number.
         17 partner_bank: String, "Geschäftspartnerbank", Digits(1, 3);
+        /// Charge added when following up on an overdue payment.
         18 dunning_code: Option<DunningCharge>, "Sachverhalt", Optional(DunningCode);
+        /// Suppress interest on overdue payments.
         19 interest_blocked: Option<bool>, "Zinssperre", Optional(Flag);
+        /// Reference to the original document. Supply quotes as-is, without CSV escaping.
         20 document_link: String, "Beleglink", Text(210);
+        /// Primary cost centre for allocating this booking.
         37 cost_centre_1: String, "KOST1 - Kostenstelle", CostCentre;
+        /// Second cost centre for allocating this booking.
         38 cost_centre_2: String, "KOST2 - Kostenstelle", CostCentre;
+        /// Quantity in the unit configured for the cost centre.
         39 cost_quantity: Option<Decimal>, "Kost-Menge", Optional(Amount::Quantity);
+        /// Destination country prefix and VAT identifier for EU transactions.
         40 destination_vat_id: String, "EU-Land u. UStID (Bestimmung)", VatId;
+        /// VAT percentage in the destination country.
         41 destination_tax_rate: Option<Decimal>, "EU-Steuersatz (Bestimmung)", Optional(Amount::EuTax);
+        /// VAT treatment to use instead of the client's default.
         42 taxation: Option<Taxation>, "Abw. Versteuerungsart", Optional(TaxationCode);
+        /// Tax classification of the goods or services supplied.
         43 supply_case: String, "Sachverhalt L+L", Nonzero(3);
+        /// Additional supply classification for the Austrian chart of accounts.
         44 supply_function: String, "Funktionsergänzung L+L", Nonzero(3);
+        /// Tax function type required when using tax key `49`.
         45 bu49_type: String, "BU 49 Hauptfunktionstyp", Digits(1, 1);
+        /// Main function number for tax key `49`.
         46 bu49_number: String, "BU 49 Hauptfunktionsnummer", Digits(1, 2);
+        /// Additional function for tax key `49`.
         47 bu49_function: String, "BU 49 Funktionsergänzung", Digits(1, 3);
+        /// Number of individual items for agricultural accounting.
         88 units: Option<u32>, "Stück", Optional(Units);
+        /// Weight of the items for agricultural accounting.
         89 weight: Option<Decimal>, "Gewicht", Optional(Amount::Weight);
+        /// Payment or collection method for a municipal open item.
         90 payment_method: Option<PaymentMethod>, "Zahlweise", Optional(PaymentCode);
+        /// Municipal receivable classification.
         91 receivable_type: String, "Forderungsart", Word(10);
+        /// Municipal assessment year (2000 to 2099), independent of the booking period.
         92 assessment_year: Option<u16>, "Veranlagungsjahr", Optional(Year);
+        /// Due date assigned to a municipal receivable.
         93 assigned_due_date: Option<Date>, "Zugeordnete Fälligkeit", Optional(Calendar::Booking);
+        /// Purchase category to which a cash discount applies.
         94 discount_type: Option<DiscountType>, "Skontotyp", Optional(DiscountCode);
+        /// Order or project reference tying related payments together.
         95 order_number: String, "Auftragsnummer", Text(30);
+        /// Role of this booking in an advance payment or final settlement.
         96 advance_type: Option<AdvanceType>, "Buchungstyp", Optional(AdvanceCode);
+        /// Tax key for the eventual final invoice.
         97 advance_tax_key: String, "USt-Schlüssel (Anzahlungen)", Digits(1, 4);
+        /// EU country for the eventual final invoice.
         98 advance_country: Option<Country>, "EU-Land (Anzahlungen)", Optional(Quoted(Country::new));
+        /// Supply classification for the eventual final invoice.
         99 advance_supply_case: String, "Sachverhalt L+L (Anzahlungen)", Nonzero(3);
+        /// VAT percentage for the eventual final invoice.
         100 advance_tax_rate: Option<Decimal>, "EU-Steuersatz (Anzahlungen)", Optional(Amount::Tax);
+        /// Revenue account for the final invoice. `Some(0)` means explicitly unused.
         101 advance_revenue_account: Option<u32>, "Erlöskonto (Anzahlungen)", Optional(Account::Advance(header.account_length));
+        /// Application that originally produced the booking. DATEV replaces this on import.
         102 origin: String, "Herkunft-Kz", Upper(2);
+        /// DATEV's booking identifier. Leave empty for new bookings.
         103 booking_guid: String, "Buchungs GUID", Text(36);
+        /// Date used for cost accounting.
         104 cost_date: Option<Date>, "KOST-Datum", Optional(Calendar::Booking);
+        /// SEPA direct debit mandate reference. Supply `partner_bank` with it.
         105 mandate_reference: String, "SEPA-Mandatsreferenz", Text(35);
+        /// Prevent a cash discount on this item.
         106 discount_blocked: Option<bool>, "Skontosperre", Optional(Flag);
+        /// Shareholder name as registered in the client's master data.
         107 shareholder_name: String, "Gesellschaftername", Text(76);
+        /// Official shareholder number, including any leading zeros.
         108 participant_number: String, "Beteiligtennummer", Digits(4, 4);
+        /// Shareholder identification number.
         109 identification_number: String, "Identifikationsnummer", Text(11);
+        /// Signatory reference for the shareholder.
         110 signatory_number: String, "Zeichnernummer", Text(20);
+        /// End date of the payment or reminder block.
         111 blocked_until: Option<Date>, "Postensperre bis", Optional(Calendar::Booking);
+        /// Description for the shareholder's separate balance sheet.
         112 special_balance_description: String, "Bezeichnung SoBil-Sachverhalt", Text(30);
+        /// Whether a separate balance sheet booking was generated.
         113 special_balance: Option<bool>, "Kennzeichen SoBil-Buchung", Optional(Flag);
+        /// `None` or `Some(true)` locks the entire batch on import.
+        /// `Some(false)` cannot undo a lock requested elsewhere.
         114 locked: Option<bool>, "Festschreibung", Optional(Flag);
+        /// Date of supply. Set `tax_period_date` as well when writing.
         115 service_date: Option<Date>, "Leistungsdatum", Optional(Calendar::Booking);
+        /// Date assigning the booking to a tax period.
         116 tax_period_date: Option<Date>, "Datum Zuord. Steuerperiode", Optional(Calendar::Booking);
+        /// Payment due date for the open item.
         117 due_date: Option<Date>, "Fälligkeit", Optional(Calendar::Booking);
+        /// Marks a reversal without changing the amount's sign.
         118 reversal: Option<Reversal>, "Generalumkehr (GU)", Optional(ReversalCode);
+        /// Explicit percentage for tax keys that allow a choice of rate.
         119 tax_rate: Option<Decimal>, "Steuersatz", Optional(Amount::Tax);
+        /// Country associated with the selected tax rate.
         120 country: Option<Country>, "Land", Optional(Quoted(Country::new));
+        /// Links payment provider transactions to the corresponding payout.
         121 settlement_reference: String, "Abrechnungsreferenz", Text(50);
+        /// Classification for comparing net business assets.
         122 net_assets_position: Option<NetAssetsPosition>, "BVV-Position", Optional(NetAssetsCode);
+        /// Origin country prefix and VAT identifier for EU transactions.
         123 origin_vat_id: String, "EU-Land u. UStID (Ursprung)", VatId;
+        /// VAT percentage in the country of origin.
         124 origin_tax_rate: Option<Decimal>, "EU-Steuersatz (Ursprung)", Optional(Amount::EuTax);
+        /// Override the default account for posting cash discounts.
         125 discount_account: Option<u32>, "Abw. Skontokonto", Optional(header.account());
     }
 }

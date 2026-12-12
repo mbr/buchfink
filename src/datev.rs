@@ -1,14 +1,41 @@
-//! DATEV CSV files with a version 700 [header], for [booking batches]
-//! (21/13) and [account labels] (20/3).
+//! Read DATEV exports and prepare files for import into DATEV.
 //!
-//! [`Reader`] accepts `DTVF` and `EXTF`. [`Writer`] always emits `EXTF`,
-//! even when given a header read from DATEV. It preserves the other metadata,
-//! including creation time and lock instructions. Set the metadata appropriate
-//! to the new export. Use an `EXTF_*.CSV` filename when saving the result.
+//! Pass a single CSV file to [`Reader::new`]. The [header] tells you
+//! whether it contains [bookings] (Buchungsstapel 13) or [account labels]
+//! (Kontenbeschriftungen 3). Both use header version 700.
+//!
+//! ## Look up account names
+//!
+//! A file can contain translations for the same account. This example
+//! indexes only the German labels by account number.
+//!
+//! ```no_run
+//! use std::{collections::HashMap, fs::File};
+//! use buchfink::datev::{Language, Reader, Record};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut reader = Reader::new(File::open("DTVF_Kontenbeschriftungen.csv")?)?;
+//! let mut labels = HashMap::new();
+//! for record in reader.records() {
+//!     let Record::AccountLabel(label) = record? else {
+//!         return Err("expected account labels".into());
+//!     };
+//!     if label.language == Some(Language::German) {
+//!         labels.insert(label.account, label.label);
+//!     }
+//! }
+//! # Ok(()) }
+//! ```
+//!
+//! ## Write a booking batch
+//!
+//! This debits account `1800` by EUR 12.34 and credits account
+//! `10001`. Use a positive amount for either direction. The batch supplies
+//! the currency and the header supplies the fiscal year.
 //!
 //! ```
 //! use buchfink::code::Currency;
-//! use buchfink::datev::{Reader, Record, Writer};
+//! use buchfink::datev::{Record, Writer};
 //! use buchfink::datev::booking::{Booking, DocumentDate, Side};
 //! use buchfink::datev::header::{Batch, BookingType, Format, Header, ReportingPurpose};
 //! use jiff::civil::date;
@@ -40,45 +67,28 @@
 //!     10001,
 //!     DocumentDate::new(31, 1)?,
 //! );
+//!
 //! let mut writer = Writer::new(Vec::new(), &header)?;
 //! writer.write_record(&Record::from(booking))?;
 //! let bytes = writer.finish()?;
-//! let mut reader = Reader::new(bytes.as_slice())?;
-//! for record in reader.records() {
-//!     let Record::Booking(booking) = record? else { unreachable!() };
-//!     assert!(booking.document_date.resolve(start) == Some(date(2024, 1, 31)));
-//! }
-//! assert!(reader.locked() == Some(true));
+//! # let mut reader = buchfink::datev::Reader::new(bytes.as_slice())?;
+//! # let records = reader.records().collect::<Result<Vec<_>, _>>()?;
+//! # let [Record::Booking(entry)] = records.as_slice() else { panic!("expected one booking") };
+//! # assert_eq!(entry.document_date.resolve(start), Some(date(2024, 1, 31)));
+//! # assert_eq!(reader.locked(), Some(true));
 //! # Ok(()) }
 //! ```
 //!
-//! The [wire format] uses semicolons, doubled quotes, printable [Windows-1252]
-//! and CRLF, including the last line. Input can also use BOM-marked UTF-8.
-//! DATEV's [examples] include an unmarked UTF-8 booking file, identifiable
-//! by its non-ASCII headings. Unmarked account files are always Windows-1252.
-//! Empty quoted and bare fields are equivalent. Output uses canonical quoting
-//! and decimal scales; this is a semantic, not byte-preserving, round trip.
+//! ## Reuse an export
 //!
-//! [Account numbers](https://apps.datev.de/help-center/documents/1071499) are
-//! integers. Leading zeros are padding, not part of the account number.
-//! The header sets the general ledger width; personal accounts may have
-//! one more digit. Field 101 requires at least four digits for an account.
-//!
-//! Where examples and field expressions disagree, short numeric keys,
-//! positive sub-unit rates and integral turnovers and quantities are accepted.
-//! Bank/mandate and service/tax-period dependencies apply on import (write).
-//! The [import limit] is 99,999 bookings per output file. No such restriction
-//! applies to account labels. The reader does not impose an import limit.
-//! The codec does not consult client master data, validate assigned ISO codes,
-//! or decide which tax keys and accounts are appropriate.
+//! [`Writer`] always produces `EXTF`, even if you read a `DTVF` file. Check
+//! the creation time and [lock settings](Writer::locked) before reusing the
+//! header. An export can lack information DATEV requires for import, so
+//! [`Writer::write_record`] can reject a booking you just read.
 //!
 //! [header]: https://developer.datev.de/de/file-format/details/datev-format/format-description/header
-//! [booking batches]: https://developer.datev.de/de/file-format/details/datev-format/format-description/booking-batch
+//! [bookings]: https://developer.datev.de/de/file-format/details/datev-format/format-description/booking-batch
 //! [account labels]: https://developer.datev.de/de/file-format/details/datev-format/format-description/gl-account-description
-//! [wire format]: https://developer.datev.de/de/file-format/details/datev-format/getting-started
-//! [examples]: https://developer.datev.de/de/file-format/details/datev-format/sample-data
-//! [Windows-1252]: https://developer.datev.de/de/file-format/details/datev-format/character-set
-//! [import limit]: https://developer.datev.de/de/file-format/details/datev-format/format-description
 
 use std::io::{self, BufReader, Read, Write};
 
@@ -97,7 +107,8 @@ mod field;
 pub mod header;
 mod wire;
 
-/// Errors never include the contents of a field or record.
+/// A DATEV validation or I/O error. Validation errors identify the field
+/// without including its contents.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A malformed or unrepresentable record.
@@ -105,12 +116,13 @@ pub enum Error {
     Invalid {
         /// One-based physical line, counting both header rows.
         line: usize,
-        /// One-based field number.
+        /// One-based field number. For a data row, look up `column - 1` in
+        /// [`Format::columns`] if the column exists.
         column: usize,
         /// Static reason, independent of financial data.
         reason: &'static str,
     },
-    /// A transport failure, possibly during the final flush.
+    /// The source or destination failed, possibly during the final flush.
     #[error("DATEV I/O failure at line {line}")]
     Io {
         /// Line being processed when the error surfaced.
@@ -141,19 +153,19 @@ pub const LABEL_COLUMNS: [&str; 4] = [
 ];
 
 codes! {
-    /// Label language. DATEV lists two English spellings, one in the
-    /// description and one in the field expression. Neither is normalized.
+    /// Language of an account label. Both English variants round-trip unchanged.
     pub enum Language, LanguageCode, true {
         /// German (`de-DE`).
         German = "de-DE",
         /// English (`en-GB`).
         English = "en-GB",
-        /// English as spelled in the expression (`en-EN`).
+        /// Alternate English spelling (`en-EN`).
         EnglishEn = "en-EN",
     }
 }
 
-/// One account description in a particular language.
+/// A name for an account. Match [`Self::account`] against a booking's
+/// `account` or `counter_account` in the same chart of accounts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountLabel {
     /// Positive account number, subject to the header's account width.
@@ -188,7 +200,7 @@ impl AccountLabel {
     }
 }
 
-/// A data row selected by the file header.
+/// One booking or account label. A file contains only one of these variants.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Record {
     /// A financial or closing entry.
@@ -284,7 +296,11 @@ impl Progress {
     }
 }
 
-/// Streaming reader owning its input buffer. Iterate to EOF to validate all rows.
+/// Reads a `DTVF` or `EXTF` file without loading all its records.
+///
+/// Pass the original bytes. The reader accepts Windows-1252 and UTF-8 with a
+/// byte order mark (BOM). It also detects UTF-8 booking batches without a BOM.
+/// For account labels without a BOM it assumes Windows-1252.
 pub struct Reader<R> {
     /// Buffered underlying source.
     source: BufReader<R>,
@@ -301,7 +317,9 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    /// Reads and validates the metadata and the complete ordered heading row.
+    /// Reads the header and column names. Unsupported versions and mismatched
+    /// columns fail here. The reader checks data rows as you iterate over
+    /// [`Self::records`].
     pub fn new(source: R) -> Result<Self, Error> {
         let mut source = BufReader::new(source);
         let mut metadata = Vec::new();
@@ -333,18 +351,21 @@ impl<R: Read> Reader<R> {
         })
     }
 
-    /// Returns the original metadata, unaffected by subsequent rows.
+    /// Returns the file metadata. Use [`Self::locked`] for the lock status
+    /// that also takes individual bookings into account.
     pub fn header(&self) -> &Header {
         &self.header
     }
 
-    /// Returns the effective lock so far, final only after successful EOF.
-    /// Account labels have no lock.
+    /// Returns whether the batch would be locked on import, or `None` for labels.
+    /// A later booking can change `Some(false)` to `Some(true)`, so read all
+    /// records successfully before relying on the result.
     pub fn locked(&self) -> Option<bool> {
         self.progress.locked
     }
 
-    /// Yields owned records until EOF or the first fatal error.
+    /// Yields owned records from the current position. Calling this again
+    /// resumes where you stopped, unless a previous read returned an error.
     pub fn records(&mut self) -> impl Iterator<Item = Result<Record, Error>> + '_ {
         std::iter::from_fn(|| {
             if self.stopped {
@@ -373,7 +394,10 @@ impl<R: Read> Reader<R> {
     }
 }
 
-/// Streaming external-format writer. Discard partial output on I/O failure.
+/// Writes an `EXTF` file for import into DATEV. Use an `EXTF_*.CSV` filename.
+///
+/// Output is Windows-1252. Characters outside that encoding cause an error
+/// rather than being replaced. Call [`Self::finish`] to flush the file.
 #[must_use = "call finish to flush the DATEV file and recover the sink"]
 pub struct Writer<W: Write> {
     /// Buffered output retired on transport failure.
@@ -387,7 +411,9 @@ pub struct Writer<W: Write> {
 }
 
 impl<W: Write> Writer<W> {
-    /// Writes a validated `EXTF` header and matching column names.
+    /// Checks the header and starts a file of the selected [`Format`].
+    /// The writer copies the supplied metadata except for the producer.
+    /// Changing the original header later has no effect.
     pub fn new(sink: W, header: &Header) -> Result<Self, Error> {
         let mut writer = Self {
             output: Output::new(sink),
@@ -400,12 +426,21 @@ impl<W: Write> Writer<W> {
         Ok(writer)
     }
 
-    /// Returns the accumulated batch lock, or `None` for account labels.
+    /// Returns the lock status of the batch written so far, or `None` for labels.
+    /// To request an unlocked batch, set [`header::Batch::locked`] to `false`
+    /// and [`Booking::locked`] to `Some(false)` on **every** booking.
     pub fn locked(&self) -> Option<bool> {
         self.progress.locked
     }
 
-    /// Writes a matching record. Validation errors emit no part of the row.
+    /// Writes one record of the kind selected by the header.
+    ///
+    /// The writer checks [import requirements](Booking), but cannot verify
+    /// the client's accounts or tax settings. Start a new file after 99,999
+    /// bookings. This limit does not apply to account labels.
+    ///
+    /// [`Error::Invalid`] leaves the output unchanged. On [`Error::Io`],
+    /// discard the incomplete file.
     pub fn write_record(&mut self, record: &Record) -> Result<(), Error> {
         let line = self.progress.line;
         self.header.format.check_count(line)?;
@@ -434,7 +469,8 @@ impl<W: Write> Writer<W> {
             })
     }
 
-    /// Flushes all complete lines and returns the sink.
+    /// Flushes the file and returns the destination. Check the result before
+    /// handing the file to DATEV.
     pub fn finish(self) -> Result<W, Error> {
         self.output.finish().map_err(|source| Error::Io {
             line: self.progress.line - 1,
