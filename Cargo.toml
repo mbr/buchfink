@@ -1,0 +1,19 @@
+[package]
+name = "buchfink"
+description = "Convert bank statements into accounting formats."
+repository = "https://github.com/mbr/buchfink"
+publish = false
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4", features = ["derive"], optional = true }
+
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
+[[bin]]
+name = "buchfink"
+path = "src/main.rs"
+required-features = ["cli"]
