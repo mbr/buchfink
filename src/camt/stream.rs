@@ -3,8 +3,8 @@
 use std::io::{Read, Write};
 
 use super::{
-    Entry, Error, Header, NAMESPACE, Reader, Record, Report, State, Supplementary, Writer,
-    element::{Element, Input, Token},
+    Element, Entry, Error, Header, Input, NAMESPACE, Reader, Record, Report, State, Supplementary,
+    Token, Writer,
     fields::{self, Value},
 };
 use crate::output::Output;
@@ -13,7 +13,7 @@ impl<R: Read> Reader<R> {
     /// Opens a single XML document and reads its header. A successful return
     /// does not mean the reports are complete. Read [`Self::records`] to the end.
     pub fn new(source: R) -> Result<Self, Error> {
-        let mut input = Input::new(source);
+        let mut input = Input::new(source, &[NAMESPACE], None);
         input.open("Document")?;
         input.open("BkToCstmrAcctRpt")?;
         let start = input.open("GrpHdr")?;
@@ -59,7 +59,8 @@ impl<R: Read> Reader<R> {
                 }
                 token => {
                     self.pending = Some(token);
-                    return Report::decode(&report).map_err(|reason| self.input.invalid(reason));
+                    return Report::decode(&report)
+                        .map_err(|reason| self.input.invalid(reason).into());
                 }
             }
         }
@@ -67,7 +68,7 @@ impl<R: Read> Reader<R> {
 
     /// Decodes one non-streaming block, preserving its record location.
     fn block<T: Value>(&mut self, start: Element) -> Result<T, Error> {
-        T::decode(&self.input.tree(start)?).map_err(|reason| self.input.invalid(reason))
+        T::decode(&self.input.tree(start)?).map_err(|reason| self.input.invalid(reason).into())
     }
 
     /// Checks the next tag against the document grammar before consuming it.
@@ -88,7 +89,7 @@ impl<R: Read> Reader<R> {
             (State::Entries, Token::Open(field)) if field.name() == "AddtlRptInf" => {
                 let info = self.block::<String>(field)?;
                 if !matches!(self.input.tag()?, Token::Close) {
-                    return Err(self.input.invalid("expected end of report"));
+                    return Err(self.input.invalid("expected end of report").into());
                 }
                 (State::Between, Record::EndReport(Some(info)))
             }
@@ -105,12 +106,17 @@ impl<R: Read> Reader<R> {
                 if !matches!(self.input.tag()?, Token::Close)
                     || !matches!(self.input.tag()?, Token::Eof)
                 {
-                    return Err(self.input.invalid("expected end of document"));
+                    return Err(self.input.invalid("expected end of document").into());
                 }
                 return Ok(None);
             }
-            (State::First, _) => return Err(self.input.invalid("expected account report")),
-            _ => return Err(self.input.invalid("unexpected record or report boundary")),
+            (State::First, _) => return Err(self.input.invalid("expected account report").into()),
+            _ => {
+                return Err(self
+                    .input
+                    .invalid("unexpected record or report boundary")
+                    .into());
+            }
         };
         Ok(Some(next))
     }

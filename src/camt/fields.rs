@@ -1,19 +1,15 @@
 //! Shared field codecs for ordered ISO sequences and choices.
 
-use std::{
-    fmt::{self, Display},
-    iter::Peekable,
-    str::FromStr,
-};
-
-use jiff::{civil::Date, fmt::temporal::DateTimeParser};
-use rust_decimal::Decimal;
+use std::iter::Peekable;
 
 use super::{
     AccountId, Agent, Amount, BalanceCode, BankCode, CopyIndicator, CreditDebit, DateChoice,
-    Domain, OtherId, Party, PartyChoice, ProprietaryCode, Status, Timestamp, element::Element,
+    Domain, OtherId, Party, PartyChoice, ProprietaryCode, Status,
 };
-use crate::code::{Country, Currency};
+use crate::{
+    code::{Country, Currency},
+    iso20022::{Element, Timestamp, decimal, time::calendar_date},
+};
 
 /// Field errors acquire the record number at the stream boundary.
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
@@ -498,17 +494,9 @@ impl Value for Amount {
         field.check_attributes(1)?;
         let currency = field.attribute("Ccy").ok_or("missing currency")?;
         let value = field.text().ok_or("nested amount content")?;
-        let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-        if (whole.is_empty() && fraction.is_empty())
-            || (!whole.is_empty() && !digits(whole))
-            || (!fraction.is_empty() && !digits(fraction))
-            || fraction.len() > 5
-        {
-            return Err("invalid decimal amount");
-        }
         let amount = Self {
             currency: Currency::new(currency)?,
-            value: Decimal::from_str_exact(value).map_err(|_| "invalid decimal amount")?,
+            value: decimal(value)?,
         };
         amount.validate()?;
         Ok(amount)
@@ -519,74 +507,6 @@ impl Value for Amount {
         let mut field = Element::simple(name, self.value.to_string())?;
         field.set_currency(self.currency.as_str());
         Ok(field)
-    }
-}
-
-/// Restricts Jiff's more general parser to complete ISO calendar dates.
-fn calendar_date(value: &str) -> Result<Date> {
-    let date: Date = value.parse().map_err(|_| "invalid calendar date")?;
-    if date.year() < 1 || date.to_string() != value {
-        return Err("expected YYYY-MM-DD");
-    }
-    Ok(date)
-}
-
-impl FromStr for Timestamp {
-    type Err = &'static str;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let invalid = "invalid ISO date-time";
-        let (day, time) = value.split_once('T').ok_or(invalid)?;
-        calendar_date(day)?;
-        let (clock, zone) = time.split_at(time.find(['Z', '+', '-']).unwrap_or(time.len()));
-        let (hms, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
-        if !matches!(hms.as_bytes(), [_, _, b':', _, _, b':', _, _])
-            || hms.ends_with("60")
-            || !digits(fraction)
-            || fraction.len() > 9
-            || !matches!(
-                zone.as_bytes(),
-                [] | [b'Z'] | [b'+' | b'-', _, _, b':', _, _]
-            )
-        {
-            return Err(invalid);
-        }
-        let pieces = DateTimeParser::new()
-            .parse_pieces(value)
-            .map_err(|_| invalid)?;
-        let result = Self {
-            local: pieces.date().to_datetime(pieces.time().ok_or(invalid)?),
-            offset: pieces.to_numeric_offset(),
-        };
-        result.validate()?;
-        Ok(result)
-    }
-}
-
-impl Timestamp {
-    /// Checks the XML Schema time zone range and minute precision.
-    fn validate(self) -> Result<()> {
-        if self.local.year() < 1
-            || self.offset.is_some_and(|offset| {
-                offset.seconds().abs() > 14 * 3600 || offset.seconds() % 60 != 0
-            })
-        {
-            return Err("date-time outside supported range");
-        }
-        Ok(())
-    }
-}
-
-impl Display for Timestamp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.local)?;
-        if let Some(offset) = self.offset {
-            let seconds = offset.seconds();
-            let sign = if seconds < 0 { '-' } else { '+' };
-            let minutes = seconds.abs() / 60;
-            write!(f, "{sign}{:02}:{:02}", minutes / 60, minutes % 60)?;
-        }
-        Ok(())
     }
 }
 

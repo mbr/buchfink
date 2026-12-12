@@ -68,57 +68,33 @@
 //! ```
 //!
 //! Keep the original file if you need an exact copy. Buchfink preserves
-//! identifiers and [additional fields](element::Element), but can change XML
+//! identifiers and [additional fields](Element), but can change XML
 //! formatting and numeric spelling. Buchfink does not check account checksums,
 //! external code lists or every constraint in the [ISO schema](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive?page=1).
 
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 
-use jiff::{
-    civil::{Date, DateTime},
-    tz::Offset,
-};
+use jiff::civil::Date;
 use rust_decimal::Decimal;
-use thiserror::Error;
 
-use self::{
-    element::{Element, Input, Token},
-    fields::{Value, sequence},
-};
+use self::fields::{Value, sequence};
 use crate::{
     code::{Country, Currency},
+    iso20022::{
+        Element, Timestamp,
+        input::{Input, Token},
+    },
     output::Output,
 };
 
-pub mod element;
 mod fields;
+pub mod raw;
 mod stream;
 
 /// Expected namespace, useful when selecting a file version before reading.
 pub const NAMESPACE: &str = "urn:iso:std:iso:20022:tech:xsd:camt.052.001.08";
 
-/// Read or write failure. `record` counts [`Record`] values, including report
-/// boundaries. Zero refers to the header, not the first entry.
-#[derive(Debug, Error)]
-pub enum Error {
-    /// A malformed or unsupported record, including document framing.
-    #[error("invalid camt.052 record {record}: {reason}")]
-    Invalid {
-        /// Current or next expected record.
-        record: usize,
-        /// Explanation independent of the financial data.
-        reason: &'static str,
-    },
-    /// Input or output failed.
-    #[error("camt.052 I/O failure at record {record}")]
-    Io {
-        /// Current or next expected record.
-        record: usize,
-        /// Original transport failure.
-        #[source]
-        source: io::Error,
-    },
-}
+crate::iso20022::format_error!("camt.052");
 
 /// Reads one document without collecting all its entries. Each entry
 /// includes its complete batch of underlying transactions.
@@ -173,17 +149,6 @@ pub enum Record {
     EndReport(Option<String>),
     /// Additional bank data after all reports.
     Supplementary(Supplementary),
-}
-
-/// A time as reported by the bank. An absent offset does not mean UTC.
-/// Use [`Self::local`] to get the bank's calendar date without converting it
-/// to your machine's time zone.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Timestamp {
-    /// Wall-clock time as reported, without a UTC date shift.
-    pub local: DateTime,
-    /// UTC offset, if supplied. `Some(Offset::UTC)` means the time is in UTC.
-    pub offset: Option<Offset>,
 }
 
 /// A bank may supply a calendar day without specifying a time. Match on
