@@ -8,7 +8,6 @@ repository = "https://github.com/mbr/buchfink"
 documentation = "https://docs.rs/buchfink"
 readme = "README.md"
 categories = ["finance", "parser-implementations"]
-publish = false
 include = [
     "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE",
     "/src/**/*.rs",
