@@ -199,6 +199,48 @@ impl Codec for Flag {
     }
 }
 
+/// Account fields parameterized by the header's general ledger width.
+pub(super) enum Account {
+    /// A positive account number. Personal accounts have one more digit.
+    Standard(u8),
+    /// Field 101 requires at least four digits, except for DATEV's unused `0`.
+    Advance(u8),
+}
+
+impl Codec for Account {
+    type Value = u32;
+
+    fn quoted(&self) -> bool {
+        false
+    }
+
+    fn parse(&self, s: &str) -> Result<u32> {
+        if matches!(self, Self::Advance(_)) && s == "0" {
+            return Ok(0);
+        }
+        let widths = match *self {
+            Self::Standard(width) => 1..=usize::from(width) + 1,
+            Self::Advance(width) => 4..=usize::from(width),
+        };
+        if !widths.contains(&s.len()) || !digits(s) {
+            return Err("invalid account number or width");
+        }
+        s.parse::<u32>()
+            .ok()
+            .filter(|&number| number != 0)
+            .ok_or("expected a positive account number")
+    }
+
+    fn format(&self, value: &u32) -> Result<String> {
+        let s = match self {
+            Self::Advance(_) if *value != 0 => format!("{value:04}"),
+            _ => value.to_string(),
+        };
+        self.parse(&s)?;
+        Ok(s)
+    }
+}
+
 /// A physical count, as distinct from a numeric identifier.
 pub(super) struct Units;
 

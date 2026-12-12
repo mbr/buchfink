@@ -70,8 +70,8 @@ fn booking() -> Booking {
     Booking::new(
         Decimal::ONE,
         Side::Debit,
-        "0012".into(),
-        "10001".into(),
+        12,
+        10001,
         "2902".parse().expect("TTMM"),
     )
 }
@@ -115,6 +115,7 @@ fn locked_datev_exports_become_external_without_losing_metadata() {
             panic!("one booking")
         };
         assert!(row.side == Side::Credit && row.amount == Decimal::new(1, 2));
+        assert_eq!((row.account, row.counter_account), (12, 10001));
         assert!(row.document_date.to_string() == "2902");
         assert!(row.document_date.resolve(expected.fiscal_year_start) == Some(date(2024, 2, 29)));
         assert!(row.locked.is_none());
@@ -137,7 +138,7 @@ fn locked_datev_exports_become_external_without_losing_metadata() {
 /// Checks byte-level text encoding, escaping, trailing fields and final CRLF.
 #[test]
 fn account_labels_are_windows_1252_and_round_trip_exactly() {
-    let data = b"0001;\"\xc4; \"\"A\"\" \x80\";\"de-DE\";\"\x93x\x94\x96\x9c\"\r\n2;\"\";\"en-GB\";\"\"\r\n3;\"\";\"en-EN\";\"\"\r\n4;\"\";\"\";\"\"\r\n";
+    let data = b"1;\"\xc4; \"\"A\"\" \x80\";\"de-DE\";\"\x93x\x94\x96\x9c\"\r\n2;\"\";\"en-GB\";\"\"\r\n3;\"\";\"en-EN\";\"\"\r\n4;\"\";\"\";\"\"\r\n";
     let bytes = [LABELS, data].concat();
     let mut reader = Reader::new(bytes.as_slice()).expect("account labels");
     assert!(reader.header().format == Format::AccountLabels);
@@ -149,10 +150,41 @@ fn account_labels_are_windows_1252_and_round_trip_exactly() {
     let Record::AccountLabel(label) = &records[0] else {
         panic!("account label")
     };
-    assert!(label.account == "0001" && label.label == "\u{c4}; \"A\" \u{20ac}");
+    assert!(label.account == 1 && label.label == "\u{c4}; \"A\" \u{20ac}");
     assert!(label.long_label == "\u{201c}x\u{201d}\u{2013}\u{153}");
     assert!(label.language == Some(Language::German));
     assert!(write(reader.header(), &records) == bytes);
+}
+
+/// Padding does not change account identity, but the wire width still applies.
+#[test]
+fn account_numbers_obey_the_configured_width() {
+    let mut labels = Reader::new(LABELS.chain(&b"0012;;;\r\n"[..])).expect("metadata");
+    let Some(Ok(Record::AccountLabel(label))) = labels.records().next() else {
+        panic!("expected a label");
+    };
+    assert_eq!(label.account, booking().account);
+
+    let mut h = header(false);
+    h.account_length = 8;
+    let mut writer = Writer::new(Vec::new(), &h).expect("metadata");
+    for number in [0, 1_000_000_000, u32::MAX] {
+        let mut row = booking();
+        row.account = number;
+        invalid(writer.write_record(&row.into()), 3, 7);
+    }
+    let mut row = booking();
+    row.counter_account = 999_999_999;
+    row.advance_revenue_account = Some(100_000_000);
+    invalid(writer.write_record(&row.clone().into()), 3, 101);
+    row.advance_revenue_account = Some(99_999_999);
+    let record = Record::from(row);
+    writer
+        .write_record(&record)
+        .expect("maximum account widths");
+    let bytes = writer.finish().expect("flush");
+    let mut reader = Reader::new(bytes.as_slice()).expect("metadata");
+    assert!(reader.records().next().expect("row").expect("accounts") == record);
 }
 
 /// Every position is populated, including both ends of each repeated range.
@@ -263,9 +295,12 @@ fn dense_booking_preserves_all_125_fields_in_wire_order() {
             .is_some_and(|p| p.content == "I28")
     );
     assert!(row.service_date == Some(date(2023, 12, 31)));
-    assert!(row.discount_account == "0042");
+    assert_eq!(row.advance_revenue_account, Some(123));
+    assert_eq!(row.discount_account, Some(42));
     assert!(reader.locked() == Some(true) && row.locked == Some(false));
     let output = write(reader.header(), &records);
+    fields[6] = "12";
+    fields[124] = "42";
     assert!(output.ends_with(format!("\r\n{}\r\n", fields.join(";")).as_bytes()));
 }
 
@@ -453,6 +488,8 @@ fn malformed_bookings_stop_the_stream_at_the_bad_field() {
         (5, "0,00"),
         (7, ""),
         (7, "0000"),
+        (7, "+1"),
+        (8, "000012"),
         (8, "123456"),
         (9, "\"12345\""),
         (10, "2901x"),
@@ -603,7 +640,7 @@ fn invalid_records_leave_output_and_lock_unchanged() {
         invalid(writer.write_record(&row.into()), 3, 14);
     }
     let label = AccountLabel {
-        account: "1".into(),
+        account: 1,
         label: "X".into(),
         language: None,
         long_label: String::new(),
@@ -725,7 +762,7 @@ fn io_errors_retain_their_sources() {
     assert!(reader.records().next().is_none());
     let mut writer = Writer::new(Broken, reader.header()).expect("metadata");
     let label = AccountLabel {
-        account: "1".into(),
+        account: 1,
         label: String::new(),
         language: None,
         long_label: String::new(),

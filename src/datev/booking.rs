@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use super::{
     Error,
     field::{
-        Amount, Calendar, Codec, Flag, Optional,
+        Account, Amount, Calendar, Codec, Flag, Optional,
         Rule::{
             CostCentre, Digits, Document, Key, Nonzero, NumberCode, Text, TextCode, Upper, VatId,
             Word, Year,
@@ -180,7 +180,7 @@ macro_rules! pair_names {
 /// Keeps field numbers, public types, column labels and both directions of
 /// conversion together. Only the five mandatory fields need constructor args.
 macro_rules! booking {
-    (required { $($n:literal $key:ident: $ty:ty, $label:literal, $codec:expr;)+ }
+    (|$header:ident| required { $($n:literal $key:ident: $ty:ty, $label:literal, $codec:expr;)+ }
      optional { $($i:literal $field:ident: $value:ty, $name:literal, $rule:expr;)+ }) => {
         /// Row-two headings, in wire order.
         pub const COLUMNS: [&str; 125] = {
@@ -201,6 +201,8 @@ macro_rules! booking {
 
         /// A booking. Empty strings mean absent text or identifiers; optional
         /// numeric fields preserve the distinction between empty and zero.
+        /// Field 101 (`advance_revenue_account`) distinguishes an absent
+        /// value from DATEV's explicit unused marker `Some(0)`.
         /// Field 114 (`locked`) is independent of the header: `None` requests
         /// DATEV's automatic lock, not an explicit opt-out.
         #[derive(Clone, Debug, Eq, PartialEq)]
@@ -221,20 +223,20 @@ macro_rules! booking {
             }
 
             /// Decodes the complete schema and checks cross-field constraints.
-            pub(super) fn parse(row: &Row, header: &Header, batch: &Batch) -> Result<Self, Error> {
+            pub(super) fn parse(row: &Row, $header: &Header, batch: &Batch) -> Result<Self, Error> {
                 let booking = Self {
                     $($key: row.get($n, $codec)?,)+
                     $($field: row.get($i, $rule)?,)+
                     document_info: read_pairs(row, 21)?,
                     additional_info: read_pairs(row, 48)?,
                 };
-                booking.validate(row.line, header, batch)?;
+                booking.validate(row.line, $header, batch)?;
                 Ok(booking)
             }
 
             /// Prepares an importable row without mutating its source booking.
-            pub(super) fn row(&self, line: usize, header: &Header, batch: &Batch) -> Result<Row, Error> {
-                self.validate(line, header, batch)?;
+            pub(super) fn row(&self, line: usize, $header: &Header, batch: &Batch) -> Result<Row, Error> {
+                self.validate(line, $header, batch)?;
                 self.validate_import(line)?;
                 let mut row = Row::new(line, COLUMNS.len());
                 $(row.put($n, $codec, &self.$key)?;)+
@@ -248,11 +250,11 @@ macro_rules! booking {
 }
 
 booking! {
-    required {
+    |header| required {
         1 amount: Decimal, "Umsatz (ohne Soll/Haben-Kz)", Amount::Turnover;
         2 side: Side, "Soll/Haben-Kennzeichen", SideCode;
-        7 account: String, "Konto", Nonzero(9);
-        8 counter_account: String, "Gegenkonto (ohne BU-Schlüssel)", Nonzero(9);
+        7 account: u32, "Konto", header.account();
+        8 counter_account: u32, "Gegenkonto (ohne BU-Schlüssel)", header.account();
         10 document_date: DocumentDate, "Belegdatum", DayMonth;
     }
     optional {
@@ -295,7 +297,7 @@ booking! {
         98 advance_country: String, "EU-Land (Anzahlungen)", Upper(2);
         99 advance_supply_case: String, "Sachverhalt L+L (Anzahlungen)", Nonzero(3);
         100 advance_tax_rate: Option<Decimal>, "EU-Steuersatz (Anzahlungen)", Optional(Amount::Tax);
-        101 advance_revenue_account: String, "Erlöskonto (Anzahlungen)", Digits(1, 8);
+        101 advance_revenue_account: Option<u32>, "Erlöskonto (Anzahlungen)", Optional(Account::Advance(header.account_length));
         102 origin: String, "Herkunft-Kz", Upper(2);
         103 booking_guid: String, "Buchungs GUID", Text(36);
         104 cost_date: Option<Date>, "KOST-Datum", Optional(Calendar::Booking);
@@ -319,7 +321,7 @@ booking! {
         122 net_assets_position: String, "BVV-Position", NumberCode(&["1", "2", "3", "4", "5"]);
         123 origin_vat_id: String, "EU-Land u. UStID (Ursprung)", VatId;
         124 origin_tax_rate: Option<Decimal>, "EU-Steuersatz (Ursprung)", Optional(Amount::EuTax);
-        125 discount_account: String, "Abw. Skontokonto", Nonzero(9);
+        125 discount_account: Option<u32>, "Abw. Skontokonto", Optional(header.account());
     }
 }
 
@@ -327,18 +329,6 @@ impl Booking {
     /// Validates relationships that must also hold for exported bookings.
     fn validate(&self, line: usize, header: &Header, batch: &Batch) -> Result<(), Error> {
         let invalid = |column, reason| Error::invalid(line, column, reason);
-        header.check_account(line, 7, &self.account)?;
-        header.check_account(line, 8, &self.counter_account)?;
-        if !self.discount_account.is_empty() {
-            header.check_account(line, 125, &self.discount_account)?;
-        }
-        // DATEV's sample uses a single zero for an unused advance account.
-        if !matches!(self.advance_revenue_account.as_str(), "" | "0")
-            && !(4..=usize::from(header.account_length))
-                .contains(&self.advance_revenue_account.len())
-        {
-            return Err(invalid(101, "invalid revenue account length"));
-        }
         let date = self
             .document_date
             .resolve(header.fiscal_year_start)

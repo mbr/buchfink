@@ -24,7 +24,7 @@
 //!     "1001", "1", start, 4);
 //! header.chart = "04".into();
 //! let booking = Booking::new(Decimal::new(1234, 2), Side::Debit,
-//!     "1800".into(), "10001".into(), "3101".parse()?);
+//!     1800, 10001, "3101".parse()?);
 //! let mut writer = Writer::new(Vec::new(), &header)?;
 //! writer.write_record(&Record::from(booking))?;
 //! let bytes = writer.finish()?;
@@ -43,6 +43,11 @@
 //! by its non-ASCII headings. Unmarked account files are always Windows-1252.
 //! Empty quoted and bare fields are equivalent. Output uses canonical quoting
 //! and decimal scales; this is a semantic, not byte-preserving, round trip.
+//!
+//! [Account numbers](https://apps.datev.de/help-center/documents/1071499) are
+//! integers. Leading zeros are padding, not part of the account number.
+//! The header sets the general ledger width; personal accounts may have
+//! one more digit. Field 101 requires at least four digits for an account.
 //!
 //! Where examples and field expressions disagree, short numeric keys,
 //! positive sub-unit rates and integral turnovers and quantities are accepted.
@@ -66,11 +71,7 @@ use thiserror::Error;
 
 use self::{
     booking::Booking,
-    field::{
-        Optional,
-        Rule::{Nonzero, Text},
-        codes,
-    },
+    field::{Optional, Rule::Text, codes},
     header::{Format, Header},
     wire::{Encoding, Row, read_line},
 };
@@ -140,8 +141,8 @@ codes! {
 /// One account description in a particular language.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountLabel {
-    /// Account identifier, including leading zeros.
-    pub account: String,
+    /// Positive account number, subject to the header's account width.
+    pub account: u32,
     /// Short description, up to 40 characters.
     pub label: String,
     /// Language, if specified.
@@ -153,21 +154,18 @@ pub struct AccountLabel {
 impl AccountLabel {
     /// Reads all four fields without falling back to a default language.
     fn parse(row: &Row, header: &Header) -> Result<Self, Error> {
-        let label = Self {
-            account: row.get(1, Nonzero(9))?,
+        Ok(Self {
+            account: row.get(1, header.account())?,
             label: row.get(2, Text(40))?,
             language: row.get(3, Optional(LanguageCode))?,
             long_label: row.get(4, Text(300))?,
-        };
-        header.check_account(row.line, 1, &label.account)?;
-        Ok(label)
+        })
     }
 
     /// Validates and stages a complete master-data record.
     fn row(&self, line: usize, header: &Header) -> Result<Row, Error> {
-        header.check_account(line, 1, &self.account)?;
         let mut row = Row::new(line, LABEL_COLUMNS.len());
-        row.put(1, Nonzero(9), &self.account)?;
+        row.put(1, header.account(), &self.account)?;
         row.put(2, Text(40), &self.label)?;
         row.put(3, Optional(LanguageCode), &self.language)?;
         row.put(4, Text(300), &self.long_label)?;

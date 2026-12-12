@@ -5,7 +5,7 @@ use jiff::civil::{Date, DateTime};
 use super::{
     Error, LABEL_COLUMNS, booking,
     field::{
-        Calendar, Created, Flag,
+        Account, Calendar, Created, Flag,
         Rule::{Description, Digits, Text, Upper, Word},
         codes,
     },
@@ -197,17 +197,9 @@ impl Header {
         }
     }
 
-    /// Checks the configured account width, allowing one extra personal digit.
-    pub(super) fn check_account(
-        &self,
-        line: usize,
-        column: usize,
-        account: &str,
-    ) -> Result<(), Error> {
-        if account.is_empty() || account.len() > usize::from(self.account_length) + 1 {
-            return Err(Error::invalid(line, column, "missing or oversized account"));
-        }
-        Ok(())
+    /// Selects the account field layout for this file.
+    pub(super) fn account(&self) -> Account {
+        Account::Standard(self.account_length)
     }
 
     /// Decodes the metadata before selecting the data-row schema.
