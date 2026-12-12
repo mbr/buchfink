@@ -2,5 +2,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-#[cfg(test)]
+pub mod camt;
+pub mod datev;
+pub mod hledger;
 mod output;

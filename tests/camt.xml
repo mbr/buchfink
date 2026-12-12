@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<c:Document xmlns:c="urn:iso:std:iso:20022:tech:xsd:camt.052.001.08" xmlns:b="urn:synthetic:bank">
+  <c:BkToCstmrAcctRpt xmlns="urn:iso:std:iso:20022:tech:xsd:camt.052.001.08">
+    <GrpHdr>
+      <MsgId>MSG&amp;01</MsgId>
+      <CreDtTm>2025-03-01T10:11:12.123Z</CreDtTm>
+      <MsgPgntn><PgNb>1</PgNb><LastPgInd>true</LastPgInd></MsgPgntn>
+      <AddtlInf>Synthetic &lt;report&gt;</AddtlInf>
+    </GrpHdr>
+    <Rpt>
+      <Id>01</Id>
+      <ElctrncSeqNb>0001</ElctrncSeqNb>
+      <CreDtTm>2025-03-01T11:11:12+01:00</CreDtTm>
+      <FrToDt><FrDtTm>2025-03-01T00:00:00</FrDtTm><ToDtTm>2025-03-01T11:11:12</ToDtTm></FrToDt>
+      <Acct>
+        <Id><IBAN>DE00000000000000000000</IBAN></Id>
+        <Ccy>EUR</Ccy>
+        <Ownr><Nm>Example &amp; Co</Nm></Ownr>
+        <Svcr><FinInstnId><BICFI>TESTDEFFXXX</BICFI></FinInstnId></Svcr>
+      </Acct>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>ITBD</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">0.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>2025-03-01</Dt></Dt>
+      </Bal>
+      <TxsSummry><TtlNtries><NbOfNtries>2</NbOfNtries></TtlNtries></TxsSummry>
+      <c:Ntry>
+        <NtryRef>001</NtryRef><Amt Ccy="EUR">12.30</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+        <RvslInd>0</RvslInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><DtTm>2025-03-01T23:59:00-03:00</DtTm></BookgDt>
+        <ValDt><Dt>2025-03-02</Dt></ValDt>
+        <AcctSvcrRef>REF-001</AcctSvcrRef>
+        <BkTxCd>
+          <Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn>
+          <Prtry><Cd>001+X</Cd><Issr>DK</Issr></Prtry>
+        </BkTxCd>
+        <NtryDtls>
+          <Btch>
+            <MsgId>002</MsgId><PmtInfId>003</PmtInfId><NbOfTxs>02</NbOfTxs>
+            <TtlAmt Ccy="EUR">12.30</TtlAmt><CdtDbtInd>DBIT</CdtDbtInd>
+          </Btch>
+          <TxDtls>
+            <Refs>
+              <EndToEndId>0004</EndToEndId><TxId>005</TxId><MndtId>006</MndtId>
+              <Prtry><Tp>Local</Tp><Ref>007</Ref></Prtry>
+            </Refs>
+            <Amt Ccy="EUR">10.20</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+            <AmtDtls><InstdAmt><Amt Ccy="USD">11.00001</Amt></InstdAmt></AmtDtls>
+            <RltdPties>
+              <Dbtr><Pty><Nm>Example &amp; Co</Nm><PstlAdr><AdrLine>A &gt; B</AdrLine></PstlAdr></Pty></Dbtr>
+              <Cdtr><Pty><Nm>Example Two</Nm></Pty></Cdtr>
+              <CdtrAcct><Id><Othr><Id>0008</Id><Issr>Bank</Issr></Othr></Id></CdtrAcct>
+            </RltdPties>
+            <RltdAgts><CdtrAgt><FinInstnId><BICFI>FAKEDEFF</BICFI></FinInstnId></CdtrAgt></RltdAgts>
+            <RmtInf>
+              <Ustrd> Caf&#233; &amp; <![CDATA[<tea>]]> </Ustrd>
+              <Ustrd>Line <!--not data-->two</Ustrd>
+              <Strd><CdtrRefInf><Ref>0009</Ref></CdtrRefInf></Strd>
+            </RmtInf>
+            <AddtlTxInf>Details</AddtlTxInf>
+          </TxDtls>
+          <TxDtls><Amt Ccy="EUR">2.10</Amt><RmtInf><Ustrd>Other</Ustrd></RmtInf></TxDtls>
+        </NtryDtls>
+        <AddtlNtryInf>Posting</AddtlNtryInf>
+      </c:Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">0.00001</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+        <Sts><Cd>PDNG</Cd></Sts><BkTxCd><Prtry><Cd>X</Cd></Prtry></BkTxCd>
+      </Ntry>
+      <AddtlRptInf>First report</AddtlRptInf>
+    </Rpt>
+    <Rpt><Id>02</Id><Acct><Id><Othr><Id>0010</Id></Othr></Id></Acct></Rpt>
+    <SplmtryData>
+      <Envlp><b:Extra b:key="&quot;&amp;&lt;">mixed<b:Value>retained</b:Value>content</b:Extra></Envlp>
+    </SplmtryData>
+  </c:BkToCstmrAcctRpt>
+</c:Document>
