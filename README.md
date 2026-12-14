@@ -23,4 +23,4 @@ In payment files, each record represents a payment group with its transactions. 
 
 ## License
 
-Buchfink is licensed under [MIT](https://github.com/mbr/buchfink/blob/master/LICENSE-MIT) or [Apache-2.0](https://github.com/mbr/buchfink/blob/master/LICENSE-APACHE), at your option.
+Buchfink is dual-licensed under [MIT](https://github.com/mbr/buchfink/blob/master/LICENSE-MIT) or [Apache-2.0](https://github.com/mbr/buchfink/blob/master/LICENSE-APACHE).
